@@ -5,7 +5,9 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, WithJsonSchema, field_validator, model_validator,
+)
 
 from app.application.commands import (
     ExerciseHistoryPage,
@@ -151,10 +153,21 @@ class WorkoutStatusRequest(ApiModel):
         return value
 
 
+# Preserve the published string representation independently of Pydantic's
+# version-specific generated Decimal schema, without changing validation.
+SerializedDecimal = Annotated[
+    Decimal,
+    WithJsonSchema(
+        {"type": "string", "pattern": r"^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$"},
+        mode="serialization",
+    ),
+]
+
+
 class LoadResponse(ApiModel):
-    value: Decimal
+    value: SerializedDecimal
     unit: domain.LoadUnit
-    kilograms: Decimal
+    kilograms: SerializedDecimal
 
 
 class PerformedSetResponse(ApiModel):

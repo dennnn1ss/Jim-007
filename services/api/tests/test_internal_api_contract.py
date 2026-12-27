@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import json
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from app.api.schemas import (
     ApiErrorResponse,
     HistoryQueryRequest,
     HistoryQueryResponse,
+    LoadResponse,
     ProgramEventRequest,
     ProgramEventResponse,
     WorkoutEventRequest,
@@ -74,6 +76,18 @@ def _kind_values(schema: object) -> set[str]:
 
 def test_filtered_openapi_snapshot_is_current() -> None:
     assert CONTRACT_PATH.read_text(encoding="utf-8") == serialized_contract()
+
+
+def test_load_response_preserves_decimal_string_contract() -> None:
+    load = LoadResponse.model_validate({"value": "12.340", "unit": "kg", "kilograms": "12.340"})
+    assert load.value == Decimal("12.340")
+    assert load.model_dump(mode="json") == {
+        "value": "12.340", "unit": "kg", "kilograms": "12.340",
+    }
+    properties = filtered_openapi()["components"]["schemas"]["LoadResponse"]["properties"]
+    decimal_schema = {"type": "string", "pattern": r"^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$"}
+    assert properties["value"] == {"title": "Value", **decimal_schema}
+    assert properties["kilograms"] == {"title": "Kilograms", **decimal_schema}
 
 
 @pytest.mark.parametrize("interaction", _manifest()["interactions"], ids=lambda item: item["id"])
