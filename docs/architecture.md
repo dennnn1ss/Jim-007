@@ -76,6 +76,29 @@ nel catalogo esercizi. Le modifiche producono una nuova versione e disattivano l
 precedente; `/newprogram` disattiva tutte le giornate correnti, rendendo nuovamente
 disponibili numeri e alias.
 
+La web app gestisce le stesse schede tramite gli endpoint session-based sotto
+`/api/me/programs`. Una `ProgramWorkoutSeries` fornisce l'identita stabile della
+scheda, mentre ogni creazione, modifica o ripristino aggiunge una nuova
+`ProgramWorkout` immutabile con versione progressiva. L'archiviazione disattiva la
+versione corrente senza cancellare la serie. L'editor web accetta soltanto payload
+strutturati e riferimenti a esercizi posseduti; puo creare esplicitamente un
+esercizio nel catalogo prima di inserirlo nella prescrizione. Le letture del
+dettaglio confrontano ogni riga con l'ultima esecuzione completata senza coinvolgere
+il provider LLM.
+
+Dal dettaglio di una scheda attiva la web app puo avviare un allenamento con
+`POST /api/me/workouts`. La bozza condivisa con Telegram e disponibile da
+`GET /api/me/workouts/draft` insieme alle serie dell'ultima esecuzione di ogni
+esercizio. Ogni salvataggio web registra una serie in un proprio batch, collegato
+alla riga della versione della scheda usata all'avvio. La correzione di una serie
+salvata acquisisce lo stesso blocco della bozza e verifica i valori precedenti.
+Il logger mostra i pesi nell'unita preferita dell'account e conserva il peso
+originale di una serie quando cambiano soltanto le ripetizioni. Dopo una risposta
+persa il browser ripete il salvataggio originale con la sua chiave idempotente.
+Il riepilogo consente di completare un allenamento con almeno una serie salvata e
+richiede una nuova conferma se i dati sono cambiati dopo la revisione.
+Il cronometro conserva il proprio stato nel browser per la durata della bozza.
+
 Quando `/workout` riceve un argomento, l'interprete sceglie tramite structured
 output tra data e giornata attiva. Il backend valida l'ID restituito, apre il draft
 alla data locale corrente e collega la versione della giornata. La risposta include

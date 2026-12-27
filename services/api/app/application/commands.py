@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.domain.models import (
     Exercise,
+    Load,
     LoadUnit,
     Workout,
     WorkoutExercise,
@@ -44,6 +45,11 @@ ExerciseReference = Annotated[
     ExistingExerciseReference | NewExerciseReference,
     Field(discriminator="kind"),
 ]
+
+
+class PlannedExerciseReference(CommandModel):
+    kind: Literal["planned"]
+    program_workout_item_id: UUID
 
 
 class PerformedSetInput(CommandModel):
@@ -312,9 +318,27 @@ class AddExerciseToWorkoutCommand(CommandModel):
     workout_id: UUID
     idempotency_key: str = Field(min_length=1, max_length=255)
     request_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    exercise: ExerciseReference
+    exercise: Annotated[
+        ExistingExerciseReference | NewExerciseReference | PlannedExerciseReference,
+        Field(discriminator="kind"),
+    ]
     sets: tuple[PerformedSetInput, ...] = Field(min_length=1)
     notes: str | None = None
+
+
+class WorkoutSetValues(CommandModel):
+    repetitions: int = Field(gt=0, le=32767)
+    load: Load | None
+
+
+class CorrectWorkoutSetCommand(CommandModel):
+    user_id: UUID
+    workout_id: UUID
+    set_id: UUID
+    idempotency_key: str = Field(min_length=1, max_length=255)
+    request_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    expected: WorkoutSetValues
+    corrected: WorkoutSetValues
 
 
 class LogWorkoutMessageCommand(CommandModel):
@@ -331,6 +355,7 @@ class CompleteWorkoutCommand(CommandModel):
     workout_id: UUID
     idempotency_key: str = Field(min_length=1, max_length=255)
     request_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    review_token: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class CancelWorkoutCommand(CommandModel):

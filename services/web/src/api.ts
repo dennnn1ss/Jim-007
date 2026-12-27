@@ -7,8 +7,26 @@ export type Exercise = {id: string; name: string; normalized_name: string};
 export type CreateExerciseResult = {exercise: Exercise; created: boolean};
 export type WorkoutExercise = {id: string; exercise: Exercise; position: number; notes: string | null; sets: PerformedSet[]};
 export type ProgramWorkout = {id: string; day_number: number; alias: string; notes: string | null; active: boolean};
+export type ProgramItem = {id: string; position: number; exercise_name: string; exercise_id: string | null; target_sets: number; target_repetitions: number; rest_seconds: number | null};
+export type ProgramVersion = {id: string; series_id: string; version: number; day_number: number; alias: string; notes: string | null; created_at: string; deactivated_at: string | null; active: boolean; items: ProgramItem[]};
+export type ProgramVersionSummary = {id: string; version: number; day_number: number; alias: string; created_at: string; deactivated_at: string | null; active: boolean};
+export type ProgramExerciseHistory = {item: ProgramItem; latest_performed_on: string | null; latest_workout_notes: string | null; latest_occurrences: WorkoutExercise[]};
+export type ProgramDetail = {program: ProgramVersion; versions: ProgramVersionSummary[]; history: ProgramExerciseHistory[]};
+export type ProgramWrite = {day_number: number; alias: string; notes: string | null; items: Array<{exercise_id: string; target_sets: number; target_repetitions: number; rest_seconds: number | null}>};
 export type Workout = {id: string; user_id: string; performed_on: string; status: "draft" | "completed"; notes: string | null; created_at: string; completed_at: string | null; program_workout: ProgramWorkout | null; exercises: WorkoutExercise[]};
-export type WorkoutPage = {items: Workout[]; next_cursor: string | null};
+export type WebWorkoutExercise = WorkoutExercise & {program_workout_item_id: string | null};
+export type WebWorkout = Omit<Workout, "program_workout" | "exercises"> & {
+  program_workout: (ProgramWorkout & {series_id: string; version: number; items: ProgramItem[]}) | null;
+  exercises: WebWorkoutExercise[];
+};
+export type WorkoutPage = {items: WebWorkout[]; next_cursor: string | null};
+export type WorkoutDraft = {
+  workout: WebWorkout;
+  previous_sets: Record<string, PerformedSet[]>;
+  preferred_load_unit: Load["unit"];
+  review_token: string;
+};
+export type SetValues = {repetitions: number; load_value: string | null; load_unit: Load["unit"] | null};
 export type ExerciseCatalog = {items: Exercise[]};
 export type ExerciseHistoryItem = {workout_id: string; performed_on: string; workout_notes: string | null; occurrences: WorkoutExercise[]};
 export type ExerciseHistoryPage = {exercise: Exercise; items: ExerciseHistoryItem[]; next_cursor: string | null};
@@ -78,4 +96,36 @@ export const historyApi = {
   exerciseHistory: (exerciseId: string, limit: number, cursor?: string) => api<ExerciseHistoryPage>(withCursor(`/api/me/exercises/${exerciseId}/history`, limit, cursor)),
   overviewStatistics: (period: StatisticsPeriod) => api<OverviewStatistics>(withPeriod("/api/me/statistics/overview", period)),
   exerciseStatistics: (exerciseId: string, period: StatisticsPeriod) => api<ExerciseStatistics>(withPeriod(`/api/me/exercises/${exerciseId}/statistics`, period)),
+};
+
+export const programApi = {
+  list: (status: "active"|"archived") => api<{items: ProgramVersion[]}>(`/api/me/programs?${new URLSearchParams({status})}`),
+  detail: (seriesId: string, version?: number) => api<ProgramDetail>(`/api/me/programs/${seriesId}${version?`?${new URLSearchParams({version:String(version)})}`:""}`),
+  create: (value: ProgramWrite) => api<ProgramVersion>("/api/me/programs", {method:"POST", body:JSON.stringify(value)}),
+  createVersion: (seriesId: string, value: ProgramWrite) => api<ProgramVersion>(`/api/me/programs/${seriesId}/versions`, {method:"POST", body:JSON.stringify(value)}),
+  archive: (seriesId: string) => api<void>(`/api/me/programs/${seriesId}`, {method:"DELETE", body:"{}"}),
+};
+
+const workoutPath = "/api/me/workouts";
+
+function workoutMutation<T>(path: string, method: string, key: string, values: object = {}) {
+  return api<T>(`${workoutPath}${path}`, {
+    method,
+    headers: {"Idempotency-Key": key},
+    body: JSON.stringify(values),
+  });
+}
+
+export const workoutDraftKey = ["workout-draft"] as const;
+
+export const workoutApi = {
+  draft: () => api<WorkoutDraft | null>(`${workoutPath}/draft`),
+  start: (programId: string, key: string) => workoutMutation<WebWorkout>("", "POST", key, {program_workout_id: programId}),
+  saveSet: (workoutId: string, itemId: string, values: SetValues, key: string) =>
+    workoutMutation<void>(`/${workoutId}/sets`, "POST", key, {program_workout_item_id: itemId, ...values}),
+  correctSet: (workoutId: string, setId: string, values: SetValues, expected: SetValues, key: string) =>
+    workoutMutation<void>(`/${workoutId}/sets/${setId}`, "PATCH", key, {...values, expected}),
+  complete: (workoutId: string, reviewToken: string, key: string) =>
+    workoutMutation<WebWorkout>(`/${workoutId}/complete`, "POST", key, {review_token: reviewToken}),
+  discard: (workoutId: string, key: string) => workoutMutation<void>(`/${workoutId}`, "DELETE", key),
 };

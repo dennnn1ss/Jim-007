@@ -1,5 +1,5 @@
 import {FormEvent, ReactNode, useMemo, useState} from "react";
-import {NavLink, useParams} from "react-router-dom";
+import {Link, NavLink, useParams, useSearchParams} from "react-router-dom";
 import {useInfiniteQuery, useMutation, useQuery, useQueryClient} from "@tanstack/react-query";
 import {
   Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer,
@@ -7,15 +7,15 @@ import {
 } from "recharts";
 import {
   ApiError, ExerciseCatalog, ExerciseStatistics, historyApi, MassMetric, OverviewStatistics,
-  StatisticsPeriod, VolumeMetric, Workout, WorkoutExercise,
+  StatisticsPeriod, VolumeMetric, WebWorkout, WorkoutExercise,
 } from "./api";
+import {formatDate} from "./date";
+import {activeWorkoutPath, groupWorkoutExercises, numberOccurrenceSets, programVersionPath} from "./workoutView";
 
-const dateFormat = new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "long", year: "numeric"});
 const shortDateFormat = new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "short"});
 const periods: Array<[StatisticsPeriod, string]> = [["4w", "4 weeks"], ["12w", "12 weeks"], ["1y", "1 year"], ["all", "All"]];
 
 function parseDate(value: string) {const parts=value.split("-");return new Date(Number(parts[0]),Number(parts[1])-1,Number(parts[2]))}
-function formatDate(value: string) {return dateFormat.format(parseDate(value))}
 function formatShortDate(value: string) {return shortDateFormat.format(parseDate(value))}
 function compactNumber(value: number) {return value.toLocaleString("en-GB", {maximumFractionDigits: 1})}
 function formatLoad(value: string, unit: string) {return `${Number(value).toLocaleString("en-GB", {maximumFractionDigits: 3})} ${unit}`}
@@ -23,21 +23,59 @@ function formatMass(value: MassMetric | null) {return value?formatLoad(value.val
 function formatVolume(value: VolumeMetric | null) {return value?`${compactNumber(Number(value.value))} ${value.load_unit} · reps`:"—"}
 
 export function AppShell({children}: {children: ReactNode}) {
-  const links = [["/", "Dashboard"], ["/workouts", "Workouts"], ["/exercises", "Exercises"], ["/account", "Account"]] as const;
+  const links = [["/", "Dashboard"], ["/workouts", "Workouts"], ["/exercises", "Exercises"], ["/programs", "Programs"], ["/account", "Account"]] as const;
   return <main className="min-h-screen"><header className="border-b border-ink/10 bg-white/70 backdrop-blur"><div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-8 gap-y-4 px-6 py-5"><NavLink to="/" className="mr-auto font-black tracking-tight text-xl">JIM<span className="rounded bg-lime px-1">007</span></NavLink><nav aria-label="Main navigation" className="order-3 flex w-full gap-1 overflow-x-auto sm:order-none sm:w-auto">{links.map(([to,label])=><NavLink key={to} to={to} end={to==="/"} className={({isActive})=>`rounded-xl px-3 py-2 text-sm font-bold ${isActive?"bg-ink text-white":"text-moss hover:bg-cream hover:text-ink"}`}>{label}</NavLink>)}</nav><span className="hidden text-sm text-moss lg:block">Train. Track. Improve.</span></div></header>{children}</main>;
 }
 
-function PageHeader({eyebrow,title,description}: {eyebrow:string;title:string;description:string}) {return <div><p className="eyebrow">{eyebrow}</p><h1 className="mt-2 text-4xl font-extrabold sm:text-5xl">{title}</h1><p className="mt-3 max-w-2xl text-moss">{description}</p></div>}
-function QueryError({error,retry}: {error:unknown;retry:()=>void}) {const message=error instanceof ApiError?error.message:"We could not load this section.";return <div role="alert" className="card"><h2 className="text-xl font-bold">Something went wrong</h2><p className="mt-2 text-moss">{message}</p><button className="button-secondary mt-5" onClick={retry}>Try again</button></div>}
-function LoadingCards() {return <div aria-label="Loading" className="grid gap-4"><div className="card h-36 animate-pulse bg-white/70"/><div className="card h-36 animate-pulse bg-white/70"/></div>}
+export function PageHeader({eyebrow,title,description}: {eyebrow:string;title:string;description:string}) {return <div><p className="eyebrow">{eyebrow}</p><h1 className="mt-2 text-4xl font-extrabold sm:text-5xl">{title}</h1><p className="mt-3 max-w-2xl text-moss">{description}</p></div>}
+export function QueryError({error,retry}: {error:unknown;retry:()=>void}) {const message=error instanceof ApiError?error.message:"We could not load this section.";return <div role="alert" className="card"><h2 className="text-xl font-bold">Something went wrong</h2><p className="mt-2 text-moss">{message}</p><button className="button-secondary mt-5" onClick={retry}>Try again</button></div>}
+export function LoadingCards() {return <div aria-label="Loading" className="grid gap-4"><div className="card h-36 animate-pulse bg-white/70"/><div className="card h-36 animate-pulse bg-white/70"/></div>}
 
 function PeriodSelector({value,onChange}: {value:StatisticsPeriod;onChange:(value:StatisticsPeriod)=>void}) {return <div className="inline-flex flex-wrap gap-1 rounded-2xl border border-ink/10 bg-white p-1" aria-label="Statistics period">{periods.map(([key,label])=><button key={key} type="button" aria-pressed={value===key} className={`rounded-xl px-3 py-2 text-sm font-bold ${value===key?"bg-ink text-white":"text-moss hover:bg-cream"}`} onClick={()=>onChange(key)}>{label}</button>)}</div>}
 
-function Sets({occurrence}: {occurrence:WorkoutExercise}) {return <div className="mt-3 overflow-hidden rounded-2xl border border-ink/10"><div className="grid grid-cols-[3rem_1fr_1fr] bg-cream px-4 py-2 text-xs font-bold uppercase tracking-wider text-moss"><span>Set</span><span>Load</span><span>Reps</span></div>{occurrence.sets.map(set=><div key={set.id} className="grid grid-cols-[3rem_1fr_1fr] border-t border-ink/10 px-4 py-3 text-sm"><span className="text-moss">{set.set_number}</span><span>{set.load?formatLoad(set.load.value,set.load.unit):"Bodyweight"}</span><span>{set.repetitions}</span>{set.notes&&<p className="col-span-3 mt-2 text-xs text-moss">{set.notes}</p>}</div>)}</div>}
+export function Sets({occurrence}: {occurrence:WorkoutExercise}) {return <div className="mt-3 overflow-hidden rounded-2xl border border-ink/10"><div className="grid grid-cols-[3rem_1fr_1fr] bg-cream px-4 py-2 text-xs font-bold uppercase tracking-wider text-moss"><span>Set</span><span>Load</span><span>Reps</span></div>{occurrence.sets.map(set=><div key={set.id} className="grid grid-cols-[3rem_1fr_1fr] border-t border-ink/10 px-4 py-3 text-sm"><span className="text-moss">{set.set_number}</span><span>{set.load?formatLoad(set.load.value,set.load.unit):"Bodyweight"}</span><span>{set.repetitions}</span>{set.notes&&<p className="col-span-3 mt-2 text-xs text-moss">{set.notes}</p>}</div>)}</div>}
 
-export function WorkoutCard({workout,defaultOpen=false}: {workout:Workout;defaultOpen?:boolean}) {
+export function WorkoutCard({workout,defaultOpen=false}: {workout:WebWorkout;defaultOpen?:boolean}) {
   const [open,setOpen]=useState(defaultOpen);
-  return <article className="card"><button className="w-full text-left" aria-expanded={open} onClick={()=>setOpen(value=>!value)}><div className="flex items-start justify-between gap-4"><div><p className="eyebrow">{formatDate(workout.performed_on)}</p><h2 className="mt-2 text-2xl font-bold">{workout.program_workout?.alias||"Workout"}</h2></div><span className="rounded-full bg-cream px-3 py-1 text-sm font-bold">{workout.exercises.length} exercise{workout.exercises.length===1?"":"s"}</span></div>{workout.notes&&<p className="mt-3 text-sm text-moss">{workout.notes}</p>}<p className="mt-4 text-sm text-moss">{workout.exercises.map(item=>item.exercise.name).join(" · ")}</p><span className="mt-4 inline-block text-sm font-bold underline">{open?"Hide details":"View details"}</span></button>{open&&<div className="mt-6 space-y-6 border-t border-ink/10 pt-6">{workout.exercises.map(item=><section key={item.id}><div className="flex flex-wrap items-center justify-between gap-2"><NavLink className="text-lg font-bold underline decoration-lime decoration-4 underline-offset-4" to={`/exercises/${item.exercise.id}`}>{item.exercise.name}</NavLink><span className="text-sm text-moss">{item.sets.length} set{item.sets.length===1?"":"s"}</span></div>{item.notes&&<p className="mt-2 text-sm text-moss">{item.notes}</p>}<Sets occurrence={item}/></section>)}</div>}</article>;
+  const program = workout.program_workout;
+  const exercises = groupWorkoutExercises(workout).flatMap(group => {
+    const first = group.occurrences[0];
+    if (group.item && first) {
+      return [{occurrence: {...first, sets: group.sets}, source: group.occurrences}];
+    }
+    return numberOccurrenceSets(group.occurrences).map(occurrence => ({occurrence, source: [occurrence]}));
+  }).sort((left, right) => left.occurrence.position - right.occurrence.position);
+  return (
+    <article className="card">
+      <button className="w-full text-left" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <p className="eyebrow">{formatDate(workout.performed_on)}</p>
+            <h2 className="mt-2 text-2xl font-bold">{program?.alias || "Workout"}</h2>
+          </div>
+          <span className="rounded-full bg-cream px-3 py-1 text-sm font-bold">{exercises.length} exercise{exercises.length === 1 ? "" : "s"}</span>
+        </div>
+        {workout.notes && <p className="mt-3 text-sm text-moss">{workout.notes}</p>}
+        <p className="mt-4 text-sm text-moss">{exercises.map(({occurrence}) => occurrence.exercise.name).join(" · ")}</p>
+        <span className="mt-4 inline-block text-sm font-bold underline">{open ? "Hide details" : "View details"}</span>
+      </button>
+      {open && (
+        <div className="mt-6 space-y-6 border-t border-ink/10 pt-6">
+          {program?.series_id && <Link className="text-sm font-bold underline" to={programVersionPath(program)}>View plan version {program.version}</Link>}
+          {exercises.map(({occurrence, source}) => (
+            <section key={occurrence.id}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <NavLink className="text-lg font-bold underline decoration-lime decoration-4 underline-offset-4" to={`/exercises/${occurrence.exercise.id}`}>{occurrence.exercise.name}</NavLink>
+                <span className="text-sm text-moss">{occurrence.sets.length} set{occurrence.sets.length === 1 ? "" : "s"}</span>
+              </div>
+              {source.map(item => item.notes && <p key={item.id} className="mt-2 text-sm text-moss">{item.notes}</p>)}
+              <Sets occurrence={occurrence} />
+            </section>
+          ))}
+        </div>
+      )}
+    </article>
+  );
 }
 
 function deltaLabel(current:number,previous:number|undefined) {if(previous===undefined)return null;if(previous===0)return current>0?"New":null;const delta=Math.round(((current-previous)/previous)*100);return `${delta>0?"+":""}${delta}%`}
@@ -63,8 +101,28 @@ export function DashboardPage() {
 
 export function WorkoutsPage() {
   const query=useInfiniteQuery({queryKey:["workouts",10],queryFn:({pageParam})=>historyApi.workouts(10,pageParam),initialPageParam:undefined as string|undefined,getNextPageParam:last=>last.next_cursor??undefined});
-  const items=query.data?.pages.flatMap(page=>page.items)??[];
-  return <section className="mx-auto max-w-4xl px-6 py-10"><PageHeader eyebrow="Training log" title="Workouts" description="Browse every completed workout and expand it to inspect exercises and sets."/><div className="mt-10">{query.isLoading?<LoadingCards/>:query.error?<QueryError error={query.error} retry={()=>void query.refetch()}/>:items.length===0?<div className="card text-center"><h2 className="text-2xl font-bold">No workouts found</h2><p className="mt-2 text-moss">Your completed workouts will appear here.</p></div>:<div className="grid gap-5">{items.map(workout=><WorkoutCard key={workout.id} workout={workout}/>)}{query.hasNextPage&&<button className="button-secondary mx-auto mt-2" disabled={query.isFetchingNextPage} onClick={()=>void query.fetchNextPage()}>{query.isFetchingNextPage?"Loading…":"Load more"}</button>}</div>}</div></section>;
+  const [params] = useSearchParams();
+  const completed = params.get("completed");
+  const items = query.data?.pages.flatMap(page => page.items) ?? [];
+  return (
+    <section className="mx-auto max-w-4xl px-6 py-10">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <PageHeader eyebrow="Training log" title="Workouts" description="Browse every completed workout and expand it to inspect exercises and sets." />
+        <Link className="button-secondary" to={activeWorkoutPath}>Active workout</Link>
+      </div>
+      {completed && <p role="status" className="mt-6 rounded-xl bg-lime/25 px-4 py-2 text-sm font-bold">Workout completed.</p>}
+      <div className="mt-10">
+        {query.isLoading ? <LoadingCards /> : query.error ? <QueryError error={query.error} retry={() => void query.refetch()} /> : items.length === 0 ? (
+          <div className="card text-center"><h2 className="text-2xl font-bold">No workouts found</h2><p className="mt-2 text-moss">Your completed workouts will appear here.</p></div>
+        ) : (
+          <div className="grid gap-5">
+            {items.map(workout => <WorkoutCard key={workout.id} workout={workout} defaultOpen={workout.id === completed} />)}
+            {query.hasNextPage && <button className="button-secondary mx-auto mt-2" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{query.isFetchingNextPage ? "Loading…" : "Load more"}</button>}
+          </div>
+        )}
+      </div>
+    </section>
+  );
 }
 
 export function ExercisesPage() {
@@ -96,5 +154,5 @@ export function ExerciseHistoryPage() {
   const openRename=()=>{rename.reset();setRenameNotice("");setRenameName(exercise?.name??"");setRenameOpen(true)};
   const cancelRename=()=>{rename.reset();setRenameName("");setRenameOpen(false)};
   const submitRename=(event:FormEvent)=>{event.preventDefault();if(renameName.trim()&&renameName.trim()!==exercise?.name&&!rename.isPending)rename.mutate(renameName)};
-  return <section className="mx-auto max-w-6xl px-6 py-10"><div className="flex flex-wrap items-end justify-between gap-5"><PageHeader eyebrow="Exercise history" title={exercise?.name||"Exercise"} description="Progress metrics and every completed workout containing this exercise."/><div className="flex flex-wrap items-center gap-3">{exercise&&!renameOpen&&<button className="button-secondary" type="button" onClick={openRename}>Rename exercise</button>}<PeriodSelector value={period} onChange={setPeriod}/></div></div>{renameOpen&&<form className="card mt-8 max-w-2xl" onSubmit={submitRename}><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="eyebrow">Edit exercise</p><h2 className="mt-1 text-2xl font-bold">Rename exercise</h2></div><button className="text-sm font-bold underline" type="button" disabled={rename.isPending} onClick={cancelRename}>Cancel</button></div><label className="label mt-5" htmlFor="renamed-exercise-name">Exercise name</label><input id="renamed-exercise-name" autoFocus required maxLength={255} value={renameName} onChange={event=>setRenameName(event.target.value)}/>{rename.error&&<p role="alert" className="mt-4 rounded-xl bg-red-50 p-3 text-sm text-red-800">{rename.error instanceof ApiError?rename.error.message:"We could not rename this exercise. Please try again."}</p>}<button className="button mt-5" disabled={!renameName.trim()||renameName.trim()===exercise?.name||rename.isPending}>{rename.isPending?"Saving…":"Save name"}</button></form>}{renameNotice&&<p role="status" className="mt-8 rounded-2xl bg-lime/30 p-4 font-bold">{renameNotice}</p>}<div className="mt-10">{stats.isLoading?<LoadingCards/>:stats.error?<QueryError error={stats.error} retry={()=>void stats.refetch()}/>:stats.data&&<ExerciseProgress data={stats.data}/>}</div><div className="mx-auto mt-12 max-w-4xl"><div className="mb-5"><p className="eyebrow">Complete log</p><h2 className="mt-1 text-2xl font-bold">Performance history</h2></div>{history.isLoading?<LoadingCards/>:history.error?<QueryError error={history.error} retry={()=>void history.refetch()}/>:items.length===0?<div className="card text-center"><h2 className="text-2xl font-bold">No completed performances</h2><p className="mt-2 text-moss">This exercise has no completed workout history yet.</p></div>:<div className="grid gap-5">{items.map(item=><article key={item.workout_id} className="card"><p className="eyebrow">{formatDate(item.performed_on)}</p>{item.workout_notes&&<p className="mt-2 text-sm text-moss">{item.workout_notes}</p>}<div className="mt-5 space-y-5">{item.occurrences.map(occurrence=><section key={occurrence.id}>{occurrence.notes&&<p className="text-sm text-moss">{occurrence.notes}</p>}<Sets occurrence={occurrence}/></section>)}</div></article>)}{history.hasNextPage&&<button className="button-secondary mx-auto mt-2" disabled={history.isFetchingNextPage} onClick={()=>void history.fetchNextPage()}>{history.isFetchingNextPage?"Loading…":"Load more"}</button>}</div>}</div></section>;
+  return <section className="mx-auto max-w-6xl px-6 py-10"><div className="flex flex-wrap items-end justify-between gap-5"><PageHeader eyebrow="Exercise history" title={exercise?.name||"Exercise"} description="Progress metrics and every completed workout containing this exercise."/><div className="flex flex-wrap items-center gap-3">{exercise&&!renameOpen&&<button className="button-secondary" type="button" onClick={openRename}>Rename exercise</button>}<PeriodSelector value={period} onChange={setPeriod}/></div></div>{renameOpen&&<form className="card mt-8 max-w-2xl" onSubmit={submitRename}><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="eyebrow">Edit exercise</p><h2 className="mt-1 text-2xl font-bold">Rename exercise</h2></div><button className="text-sm font-bold underline" type="button" disabled={rename.isPending} onClick={cancelRename}>Cancel</button></div><label className="label mt-5" htmlFor="renamed-exercise-name">Exercise name</label><input id="renamed-exercise-name" autoFocus required maxLength={255} value={renameName} onChange={event=>setRenameName(event.target.value)}/>{rename.error&&<p role="alert" className="mt-4 rounded-xl bg-red-50 p-3 text-sm text-red-800">{rename.error instanceof ApiError?rename.error.message:"We could not rename this exercise. Please try again."}</p>}<button className="button mt-5" disabled={!renameName.trim()||renameName.trim()===exercise?.name||rename.isPending}>{rename.isPending?"Saving…":"Save name"}</button></form>}{renameNotice&&<p role="status" className="mt-8 rounded-2xl bg-lime/30 p-4 font-bold">{renameNotice}</p>}<div className="mt-10">{stats.isLoading?<LoadingCards/>:stats.error?<QueryError error={stats.error} retry={()=>void stats.refetch()}/>:stats.data&&<ExerciseProgress data={stats.data}/>}</div><div className="mx-auto mt-12 max-w-4xl"><div className="mb-5"><p className="eyebrow">Complete log</p><h2 className="mt-1 text-2xl font-bold">Performance history</h2></div>{history.isLoading?<LoadingCards/>:history.error?<QueryError error={history.error} retry={()=>void history.refetch()}/>:items.length===0?<div className="card text-center"><h2 className="text-2xl font-bold">No completed performances</h2><p className="mt-2 text-moss">This exercise has no completed workout history yet.</p></div>:<div className="grid gap-5">{items.map(item=><article key={item.workout_id} className="card"><p className="eyebrow">{formatDate(item.performed_on)}</p>{item.workout_notes&&<p className="mt-2 text-sm text-moss">{item.workout_notes}</p>}<div className="mt-5 space-y-5">{numberOccurrenceSets(item.occurrences).map(occurrence=><section key={occurrence.id}>{occurrence.notes&&<p className="text-sm text-moss">{occurrence.notes}</p>}<Sets occurrence={occurrence}/></section>)}</div></article>)}{history.hasNextPage&&<button className="button-secondary mx-auto mt-2" disabled={history.isFetchingNextPage} onClick={()=>void history.fetchNextPage()}>{history.isFetchingNextPage?"Loading…":"Load more"}</button>}</div>}</div></section>;
 }

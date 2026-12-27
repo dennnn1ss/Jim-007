@@ -59,6 +59,8 @@ class ProgramWorkoutItem(DomainModel):
 
 class ProgramWorkout(DomainModel):
     id: UUID
+    series_id: UUID
+    version: int = Field(gt=0, le=32767)
     user_id: UUID
     day_number: int = Field(gt=0, le=32767)
     alias: str
@@ -240,6 +242,7 @@ class WorkoutExercise(DomainModel):
     id: UUID
     exercise: Exercise
     position: int = Field(gt=0, le=32767)
+    program_workout_item_id: UUID | None = None
     notes: str | None = None
     sets: tuple[PerformedSet, ...] = Field(min_length=1)
 

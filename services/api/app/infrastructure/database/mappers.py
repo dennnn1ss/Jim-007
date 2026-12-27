@@ -93,6 +93,8 @@ def to_workout_log_clarification(
 def to_program_workout(model: orm.ProgramWorkout) -> ProgramWorkout:
     return ProgramWorkout(
         id=model.id,
+        series_id=model.series_id,
+        version=model.version,
         user_id=model.user_id,
         day_number=model.day_number,
         alias=model.alias,
@@ -121,6 +123,7 @@ def to_workout_exercise(model: orm.WorkoutExercise) -> WorkoutExercise:
         id=model.id,
         exercise=to_exercise(model.exercise),
         position=model.position,
+        program_workout_item_id=model.program_workout_item_id,
         notes=model.notes,
         sets=tuple(
             PerformedSet(

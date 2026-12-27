@@ -16,6 +16,7 @@ from app.domain.exceptions import (
     LlmTimeoutError,
     LlmUnavailableError,
     NotFoundError,
+    ProgramWorkoutConflictError,
 )
 
 
@@ -98,6 +99,20 @@ def install_error_handlers(app: FastAPI) -> None:
             content={
                 "detail": {
                     "code": "exercise_name_conflict",
+                    "message": str(error),
+                }
+            },
+        )
+
+    @app.exception_handler(ProgramWorkoutConflictError)
+    async def program_workout_conflict(
+        _: Request, error: ProgramWorkoutConflictError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "detail": {
+                    "code": "program_workout_conflict",
                     "message": str(error),
                 }
             },

@@ -241,16 +241,42 @@ class Exercise(Base):
     )
 
 
+class ProgramWorkoutSeries(Base):
+    __tablename__ = "program_workout_series"
+    __table_args__ = (UniqueConstraint("user_id", "id"),)
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), ForeignKey("app_user.id"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    versions: Mapped[list["ProgramWorkout"]] = relationship(
+        back_populates="series", lazy="raise", order_by="ProgramWorkout.version"
+    )
+
+
 class ProgramWorkout(Base):
     __tablename__ = "program_workout"
     __table_args__ = (
         UniqueConstraint("user_id", "id"),
+        UniqueConstraint("series_id", "version"),
+        ForeignKeyConstraint(
+            ["user_id", "series_id"],
+            ["program_workout_series.user_id", "program_workout_series.id"],
+        ),
         CheckConstraint("day_number > 0", name="day_number_positive"),
+        CheckConstraint("version > 0", name="version_positive"),
         CheckConstraint("btrim(alias) <> ''", name="alias_not_blank"),
         CheckConstraint("btrim(normalized_alias) <> ''", name="normalized_alias_not_blank"),
     )
 
     id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4)
+    series_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
+    version: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     user_id: Mapped[UUID] = mapped_column(
         PostgreSQLUUID(as_uuid=True), ForeignKey("app_user.id"), nullable=False
     )
@@ -262,12 +288,20 @@ class ProgramWorkout(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    series: Mapped[ProgramWorkoutSeries] = relationship(
+        back_populates="versions", lazy="raise"
+    )
     items: Mapped[list["ProgramWorkoutItem"]] = relationship(
         back_populates="program_workout", cascade="all, delete-orphan", lazy="raise",
         order_by="ProgramWorkoutItem.position",
     )
 
 
+Index(
+    "uq_program_workout_active_series",
+    ProgramWorkout.user_id, ProgramWorkout.series_id, unique=True,
+    postgresql_where=ProgramWorkout.deactivated_at.is_(None),
+)
 Index(
     "uq_program_workout_active_day_number",
     ProgramWorkout.user_id, ProgramWorkout.day_number, unique=True,
@@ -453,6 +487,12 @@ class WorkoutExercise(Base):
     user_id: Mapped[UUID] = mapped_column(PostgreSQLUUID(as_uuid=True), nullable=False)
     workout_id: Mapped[UUID] = mapped_column(
         PostgreSQLUUID(as_uuid=True), nullable=False
+    )
+    program_workout_item_id: Mapped[UUID | None] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey(
+            "program_workout_item.id", name="fk_workout_exercise_program_item", ondelete="SET NULL"
+        ),
     )
     exercise_id: Mapped[UUID] = mapped_column(
         PostgreSQLUUID(as_uuid=True), nullable=False

@@ -245,6 +245,61 @@ class ProgramExerciseHistoryResponse(ApiModel):
     latest_occurrences: tuple[WorkoutExerciseResponse, ...] = ()
 
 
+class WebProgramItemRequest(ApiModel):
+    exercise_id: UUID
+    target_sets: int = Field(gt=0, le=32767)
+    target_repetitions: int = Field(gt=0, le=32767)
+    rest_seconds: int | None = Field(default=None, gt=0)
+
+
+class WebProgramWriteRequest(ApiModel):
+    day_number: int = Field(gt=0, le=32767)
+    alias: str = Field(min_length=1, max_length=64)
+    notes: str | None = Field(default=None, max_length=4096)
+    items: tuple[WebProgramItemRequest, ...] = Field(min_length=1)
+
+    @field_validator("alias")
+    @classmethod
+    def alias_must_be_supported(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned or cleaned.isdecimal():
+            raise ValueError("program alias must be non-numeric and non-blank")
+        return value
+
+
+class WebProgramVersionResponse(ApiModel):
+    id: UUID
+    series_id: UUID
+    version: int
+    day_number: int
+    alias: str
+    notes: str | None
+    created_at: datetime
+    deactivated_at: datetime | None
+    active: bool
+    items: tuple[ProgramWorkoutItemResponse, ...]
+
+
+class WebProgramVersionSummaryResponse(ApiModel):
+    id: UUID
+    version: int
+    day_number: int
+    alias: str
+    created_at: datetime
+    deactivated_at: datetime | None
+    active: bool
+
+
+class WebProgramListResponse(ApiModel):
+    items: tuple[WebProgramVersionResponse, ...]
+
+
+class WebProgramDetailResponse(ApiModel):
+    program: WebProgramVersionResponse
+    versions: tuple[WebProgramVersionSummaryResponse, ...]
+    history: tuple[ProgramExerciseHistoryResponse, ...]
+
+
 class WorkoutEventResponse(ApiModel):
     kind: Literal[
         "opened",
@@ -360,6 +415,21 @@ HistoryQueryResponse = Annotated[
 ]
 
 
+def performed_set_response(item: domain.PerformedSet) -> PerformedSetResponse:
+    return PerformedSetResponse(
+        id=item.id,
+        set_number=item.set_number,
+        repetitions=item.repetitions,
+        load=(
+            LoadResponse(
+                value=item.load.value, unit=item.load.unit, kilograms=item.load.kilograms
+            )
+            if item.load is not None else None
+        ),
+        notes=item.notes,
+    )
+
+
 def workout_exercise_response(value: domain.WorkoutExercise) -> WorkoutExerciseResponse:
     return WorkoutExerciseResponse(
         id=value.id,
@@ -370,24 +440,7 @@ def workout_exercise_response(value: domain.WorkoutExercise) -> WorkoutExerciseR
         ),
         position=value.position,
         notes=value.notes,
-        sets=tuple(
-            PerformedSetResponse(
-                id=item.id,
-                set_number=item.set_number,
-                repetitions=item.repetitions,
-                load=(
-                    LoadResponse(
-                        value=item.load.value,
-                        unit=item.load.unit,
-                        kilograms=item.load.kilograms,
-                    )
-                    if item.load is not None
-                    else None
-                ),
-                notes=item.notes,
-            )
-            for item in value.sets
-        ),
+        sets=tuple(performed_set_response(item) for item in value.sets),
     )
 
 

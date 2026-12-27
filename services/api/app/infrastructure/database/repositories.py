@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import delete, func, or_, select, tuple_, update
+from sqlalchemy import delete, func, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,7 +12,11 @@ from sqlalchemy.orm import selectinload
 from app.application.commands import ExerciseHistoryItem, HistoryCursor
 from app.application.ports import ProcessedCommand as CommandRecord
 from app.application.statistics import StatisticsSetRecord
-from app.domain.exceptions import ActiveWorkoutExistsError, ExerciseNameConflictError
+from app.domain.exceptions import (
+    ActiveWorkoutExistsError,
+    ExerciseNameConflictError,
+    ProgramWorkoutConflictError,
+)
 from app.domain.models import (
     Exercise,
     ExternalIdentity,
@@ -540,7 +544,8 @@ class SqlAlchemyWorkoutRepository:
             )
             .on_conflict_do_nothing(
                 index_elements=["user_id"],
-                index_where=orm.Workout.status == "draft",
+                # PostgreSQL must infer the partial index even for a generic prepared plan.
+                index_where=text("status = 'draft'"),
             )
             .returning(orm.Workout.id)
         )
@@ -580,6 +585,7 @@ class SqlAlchemyWorkoutRepository:
         exercise: Exercise,
         notes: str | None,
         sets: tuple[tuple[UUID, int, Load | None, str | None], ...],
+        program_workout_item_id: UUID | None = None,
     ) -> WorkoutExercise:
         current_position = await self._session.scalar(
             select(func.coalesce(func.max(orm.WorkoutExercise.position), 0)).where(
@@ -591,6 +597,7 @@ class SqlAlchemyWorkoutRepository:
             user_id=user_id,
             workout_id=workout_id,
             exercise_id=exercise.id,
+            program_workout_item_id=program_workout_item_id,
             log_batch_id=log_batch_id,
             position=int(current_position or 0) + 1,
             notes=notes,
@@ -621,6 +628,30 @@ class SqlAlchemyWorkoutRepository:
         if loaded is None:
             raise RuntimeError("Created workout exercise could not be loaded")
         return to_workout_exercise(loaded)
+
+    async def correct_set(
+        self,
+        *,
+        user_id: UUID,
+        occurrence_id: UUID,
+        set_id: UUID,
+        repetitions: int,
+        load: Load | None,
+    ) -> None:
+        await self._session.execute(
+            update(orm.PerformedSet)
+            .where(
+                orm.PerformedSet.id == set_id,
+                orm.PerformedSet.user_id == user_id,
+                orm.PerformedSet.workout_exercise_id == occurrence_id,
+            )
+            .values(
+                repetitions=repetitions,
+                load_value=load.value if load is not None else None,
+                load_unit=load.unit.value if load is not None else None,
+                load_kg=load.kilograms if load is not None else None,
+            )
+        )
 
     async def delete(self, workout_id: UUID, user_id: UUID) -> None:
         await self._session.execute(
@@ -864,6 +895,18 @@ class SqlAlchemyProgramWorkoutRepository:
             select(func.pg_advisory_xact_lock(func.hashtextextended(str(user_id), 17)))
         )
 
+    async def create_series(self, series_id: UUID, user_id: UUID) -> None:
+        self._session.add(orm.ProgramWorkoutSeries(id=series_id, user_id=user_id))
+        await self._session.flush()
+
+    async def series_exists(self, series_id: UUID, user_id: UUID) -> bool:
+        return await self._session.scalar(
+            select(orm.ProgramWorkoutSeries.id).where(
+                orm.ProgramWorkoutSeries.id == series_id,
+                orm.ProgramWorkoutSeries.user_id == user_id,
+            )
+        ) is not None
+
     async def _load(self, program_workout_id: UUID, user_id: UUID) -> orm.ProgramWorkout | None:
         return await self._session.scalar(
             select(orm.ProgramWorkout)
@@ -879,6 +922,68 @@ class SqlAlchemyProgramWorkoutRepository:
             .order_by(orm.ProgramWorkout.day_number, orm.ProgramWorkout.created_at)
         )
         return tuple(to_program_workout(model) for model in models)
+
+    async def list_latest(
+        self, user_id: UUID, *, active: bool
+    ) -> tuple[ProgramWorkout, ...]:
+        models = tuple(await self._session.scalars(
+            select(orm.ProgramWorkout)
+            .where(orm.ProgramWorkout.user_id == user_id)
+            .options(*_program_options())
+            .order_by(
+                orm.ProgramWorkout.series_id,
+                orm.ProgramWorkout.version.desc(),
+            )
+        ))
+        grouped: dict[UUID, list[orm.ProgramWorkout]] = {}
+        for model in models:
+            grouped.setdefault(model.series_id, []).append(model)
+        selected = []
+        for versions in grouped.values():
+            current = next(
+                (item for item in versions if item.deactivated_at is None), None
+            )
+            if active and current is not None:
+                selected.append(current)
+            elif not active and current is None:
+                selected.append(versions[0])
+        selected.sort(
+            key=(
+                (lambda item: (item.day_number, item.alias.casefold(), item.id))
+                if active
+                else (lambda item: (item.deactivated_at or item.created_at, item.id))
+            ),
+            reverse=not active,
+        )
+        return tuple(to_program_workout(model) for model in selected)
+
+    async def list_versions(
+        self, series_id: UUID, user_id: UUID
+    ) -> tuple[ProgramWorkout, ...]:
+        models = await self._session.scalars(
+            select(orm.ProgramWorkout)
+            .where(
+                orm.ProgramWorkout.series_id == series_id,
+                orm.ProgramWorkout.user_id == user_id,
+            )
+            .options(*_program_options())
+            .order_by(orm.ProgramWorkout.version.desc())
+        )
+        return tuple(to_program_workout(model) for model in models)
+
+    async def get_active_for_series(
+        self, series_id: UUID, user_id: UUID
+    ) -> ProgramWorkout | None:
+        model = await self._session.scalar(
+            select(orm.ProgramWorkout)
+            .where(
+                orm.ProgramWorkout.series_id == series_id,
+                orm.ProgramWorkout.user_id == user_id,
+                orm.ProgramWorkout.deactivated_at.is_(None),
+            )
+            .options(*_program_options())
+        )
+        return to_program_workout(model) if model is not None else None
 
     async def get_by_id(self, program_workout_id: UUID, user_id: UUID) -> ProgramWorkout | None:
         model = await self._load(program_workout_id, user_id)
@@ -926,13 +1031,28 @@ class SqlAlchemyProgramWorkoutRepository:
         )
         await self._session.flush()
 
+    async def deactivate_series(self, series_id: UUID, user_id: UUID) -> bool:
+        result = await self._session.execute(
+            update(orm.ProgramWorkout)
+            .where(
+                orm.ProgramWorkout.series_id == series_id,
+                orm.ProgramWorkout.user_id == user_id,
+                orm.ProgramWorkout.deactivated_at.is_(None),
+            )
+            .values(deactivated_at=func.now())
+        )
+        await self._session.flush()
+        return bool(result.rowcount)
+
     async def create(
-        self, *, program_workout_id: UUID, user_id: UUID, day_number: int,
+        self, *, program_workout_id: UUID, series_id: UUID, version: int,
+        user_id: UUID, day_number: int,
         alias: str, normalized_alias: str, notes: str | None,
         items: tuple[tuple[UUID, str, str, UUID | None, int, int, int | None], ...],
     ) -> ProgramWorkout:
         model = orm.ProgramWorkout(
-            id=program_workout_id, user_id=user_id, day_number=day_number,
+            id=program_workout_id, series_id=series_id, version=version,
+            user_id=user_id, day_number=day_number,
             alias=alias, normalized_alias=normalized_alias, notes=notes,
         )
         model.items = [
@@ -946,7 +1066,12 @@ class SqlAlchemyProgramWorkoutRepository:
             in enumerate(items, start=1)
         ]
         self._session.add(model)
-        await self._session.flush()
+        try:
+            await self._session.flush()
+        except IntegrityError as error:
+            raise ProgramWorkoutConflictError(
+                "An active programmed workout already uses this number or alias"
+            ) from error
         loaded = await self._load(program_workout_id, user_id)
         if loaded is None:
             raise RuntimeError("Created program workout could not be loaded")

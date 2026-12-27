@@ -3,6 +3,8 @@ import {Link, Navigate, Route, Routes, useNavigate} from "react-router-dom";
 import {useMutation, useQuery, useQueryClient} from "@tanstack/react-query";
 import {api, ApiError, Connection, LinkRequest, Session, setCsrf} from "./api";
 import {AppShell, DashboardPage, ExerciseHistoryPage, ExercisesPage, WorkoutsPage} from "./History";
+import {ProgramDetailPage, ProgramEditorPage, ProgramsPage} from "./Programs";
+import {ActiveWorkoutPage} from "./WorkoutLogger";
 
 function Shell({children}: {children: ReactNode}) {return <main className="min-h-screen"><header className="mx-auto flex max-w-6xl items-center justify-between px-6 py-7"><Link to="/" className="font-black tracking-tight text-xl">JIM<span className="rounded bg-lime px-1">007</span></Link><span className="text-sm text-moss">Train. Track. Improve.</span></header>{children}</main>}
 function Message({error}: {error: unknown}) {if (!error) return null; return <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">{error instanceof ApiError ? error.message : "Something went wrong. Please try again."}</p>}
@@ -45,7 +47,7 @@ function ProtectedApp() {
   if(session.isLoading)return <Shell><p className="p-10">Loading…</p></Shell>;
   if(session.error instanceof ApiError&&session.error.status===401)return <Navigate to="/login" replace/>;
   if(session.error)return <Shell><Message error={session.error}/></Shell>;
-  return <AppShell><Routes><Route path="/" element={<DashboardPage/>}/><Route path="/workouts" element={<WorkoutsPage/>}/><Route path="/exercises" element={<ExercisesPage/>}/><Route path="/exercises/:exerciseId" element={<ExerciseHistoryPage/>}/><Route path="/account" element={<Account/>}/><Route path="*" element={<Navigate to="/" replace/>}/></Routes></AppShell>;
+  return <AppShell><Routes><Route path="/" element={<DashboardPage/>}/><Route path="/workouts" element={<WorkoutsPage/>}/><Route path="/workouts/active" element={<ActiveWorkoutPage/>}/><Route path="/exercises" element={<ExercisesPage/>}/><Route path="/exercises/:exerciseId" element={<ExerciseHistoryPage/>}/><Route path="/programs" element={<ProgramsPage/>}/><Route path="/programs/new" element={<ProgramEditorPage/>}/><Route path="/programs/:seriesId" element={<ProgramDetailPage/>}/><Route path="/programs/:seriesId/edit" element={<ProgramEditorPage/>}/><Route path="/account" element={<Account/>}/><Route path="*" element={<Navigate to="/" replace/>}/></Routes></AppShell>;
 }
 
 export function App(){return <Routes><Route path="/register" element={<Register/>}/><Route path="/login" element={<Login/>}/><Route path="/verify-email" element={<TokenPage purpose="verify"/>}/><Route path="/forgot-password" element={<EmailAction kind="forgot"/>}/><Route path="/reset-password" element={<TokenPage purpose="reset"/>}/><Route path="/*" element={<ProtectedApp/>}/></Routes>}

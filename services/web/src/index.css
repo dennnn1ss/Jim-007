@@ -6,7 +6,7 @@
 @layer base {
   body {@apply m-0 min-h-screen bg-cream text-ink antialiased; font-family: "DM Sans", sans-serif;}
   h1,h2,h3 {@apply tracking-tight; font-family: "Manrope", sans-serif;}
-  input {@apply w-full rounded-xl border border-ink/15 bg-white px-4 py-3 outline-none transition focus:border-ink focus:ring-2 focus:ring-lime;}
+  input, select, textarea {@apply w-full rounded-xl border border-ink/15 bg-white px-4 py-3 outline-none transition focus:border-ink focus:ring-2 focus:ring-lime;}
   button,a {@apply transition;}
 }
 @layer components {

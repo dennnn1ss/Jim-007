@@ -1,6 +1,8 @@
 """Transport-independent application use cases."""
 
 from datetime import datetime, timezone
+from hashlib import sha256
+import json
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -16,6 +18,7 @@ from app.application.commands import (
     LogWorkoutMessageResult,
     NewExerciseReference,
     PerformedSetInput,
+    PlannedExerciseReference,
     UndoWorkoutMessageCommand,
     UndoWorkoutMessageResult,
 )
@@ -26,6 +29,8 @@ from app.domain.exceptions import (
     ActiveWorkoutExistsError,
     IdempotencyConflictError,
     InvalidWorkoutDateError,
+    InvalidWorkoutStateError,
+    InvalidWorkoutStateError,
     NoActiveWorkoutError,
     NotFoundError,
     NothingToUndoError,
@@ -77,6 +82,18 @@ class CreateWorkout:
             active = await uow.workouts.get_active_draft(command.user_id)
             if active is not None:
                 raise ActiveWorkoutExistsError(active.id)
+            notes = command.notes
+            if command.program_workout_id is not None:
+                await uow.program_workouts.acquire_user_lock(command.user_id)
+                program = await uow.program_workouts.get_by_id(
+                    command.program_workout_id, command.user_id
+                )
+                if program is None:
+                    raise NotFoundError("Program version not found")
+                if program.deactivated_at is not None:
+                    raise InvalidWorkoutStateError("This program version is no longer active")
+                if notes is None:
+                    notes = program.notes
             performed_on = command.performed_on or datetime.now(
                 ZoneInfo(user.timezone)
             ).date()
@@ -86,7 +103,7 @@ class CreateWorkout:
                 workout_id=workout_id,
                 user_id=command.user_id,
                 performed_on=performed_on,
-                notes=command.notes,
+                notes=notes,
                 program_workout_id=command.program_workout_id,
             )
             await uow.commit()
@@ -130,16 +147,27 @@ class AddExerciseToWorkout:
             if workout.status is not WorkoutStatus.DRAFT:
                 raise WorkoutNotEditableError("A completed workout cannot be changed")
 
+            reference = command.exercise
+            program_item_id = None
+            if isinstance(reference, PlannedExerciseReference):
+                if any(
+                    item.load_unit not in (None, user.preferred_load_unit)
+                    for item in command.sets
+                ):
+                    raise InvalidWorkoutStateError("Use your account's preferred weight unit")
+                program_item_id = reference.program_workout_item_id
+                reference = _planned_exercise_reference(workout, program_item_id)
             occurrence = await _append_exercise(
                 uow=uow,
                 user_id=command.user_id,
                 workout_id=workout.id,
                 log_batch_id=uuid4(),
                 occurrence_id=occurrence_id,
-                reference=command.exercise,
+                reference=reference,
                 sets=command.sets,
                 notes=command.notes,
                 preferred_load_unit=user.preferred_load_unit,
+                program_workout_item_id=program_item_id,
             )
             workout.with_exercise(occurrence)
             await uow.workout_log_clarifications.cancel_pending_for_workout(
@@ -149,6 +177,18 @@ class AddExerciseToWorkout:
             )
             await uow.commit()
             return CommandResult(occurrence, replayed=False)
+
+
+def _planned_exercise_reference(
+    workout: Workout, item_id: UUID
+) -> ExistingExerciseReference | NewExerciseReference:
+    items = workout.program_workout.items if workout.program_workout is not None else ()
+    item = next((item for item in items if item.id == item_id), None)
+    if item is None:
+        raise NotFoundError("Plan item not found in this workout")
+    if item.exercise_id is not None:
+        return ExistingExerciseReference(kind="existing", exercise_id=item.exercise_id)
+    return NewExerciseReference(kind="new", name=item.exercise_name)
 
 
 async def _append_exercise(
@@ -162,6 +202,7 @@ async def _append_exercise(
     sets: tuple[PerformedSetInput, ...],
     notes: str | None,
     preferred_load_unit: LoadUnit,
+    program_workout_item_id: UUID | None = None,
 ) -> WorkoutExercise:
     if isinstance(reference, ExistingExerciseReference):
         exercise = await uow.exercises.get_by_id(reference.exercise_id, user_id)
@@ -199,6 +240,7 @@ async def _append_exercise(
         exercise=exercise,
         notes=_clean_optional_text(notes),
         sets=set_values,
+        program_workout_item_id=program_workout_item_id,
     )
 
 
@@ -385,6 +427,19 @@ class UndoWorkoutMessage:
             )
 
 
+def workout_review_token(workout: Workout) -> str:
+    saved_sets = [
+        (
+            str(performed.id), performed.repetitions,
+            format(performed.load.value, "f") if performed.load is not None else None,
+            performed.load.unit if performed.load is not None else None,
+        )
+        for occurrence in workout.exercises
+        for performed in occurrence.sets
+    ]
+    return sha256(json.dumps([str(workout.id), saved_sets], separators=(",", ":")).encode()).hexdigest()
+
+
 class CompleteWorkout:
     def __init__(self, uow_factory: UnitOfWorkFactory) -> None:
         self._uow_factory = uow_factory
@@ -411,6 +466,8 @@ class CompleteWorkout:
             )
             if workout is None:
                 raise NotFoundError("Workout not found")
+            if command.review_token is not None and command.review_token != workout_review_token(workout):
+                raise InvalidWorkoutStateError("The workout has changed. Review the saved sets and confirm again.")
             if workout.status is WorkoutStatus.COMPLETED:
                 completed = workout
             else:

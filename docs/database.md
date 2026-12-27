@@ -66,7 +66,8 @@ erDiagram
     USER ||--o| EXTERNAL_IDENTITY : "collega"
     USER ||--o{ EXERCISE : "mantiene nel catalogo"
     USER ||--o{ WORKOUT : "registra"
-    USER ||--o{ PROGRAM_WORKOUT : "programma"
+    USER ||--o{ PROGRAM_WORKOUT_SERIES : "possiede"
+    PROGRAM_WORKOUT_SERIES ||--|{ PROGRAM_WORKOUT : "versiona"
     PROGRAM_WORKOUT ||--|{ PROGRAM_WORKOUT_ITEM : "prescrive"
     PROGRAM_WORKOUT o|--o{ WORKOUT : "origina"
     WORKOUT ||--|{ WORKOUT_EXERCISE : "contiene"
@@ -76,15 +77,18 @@ erDiagram
 
 ### 3.1.1 Workout programmati
 
-`ProgramWorkout` rappresenta una versione immutabile di una giornata programmata.
-Possiede un numero e un alias, univoci tra le sole versioni attive dello stesso
-utente. `deactivated_at` rende la versione non selezionabile senza eliminare i
-workout che la referenziano.
+`ProgramWorkoutSeries` rappresenta l'identita stabile di una scheda. Le sue
+`ProgramWorkout` sono fotografie immutabili numerate progressivamente; al massimo
+una versione per serie puo essere attiva. Numero del giorno e alias restano univoci
+tra tutte le versioni attive dello stesso utente. `deactivated_at` rende una
+versione non selezionabile senza eliminare i workout che la referenziano.
 
 Ogni `ProgramWorkoutItem` conserva nome e nome normalizzato dell'esercizio, serie,
 ripetizioni e recupero opzionale. Il riferimento a `Exercise` e nullable: viene
-valorizzato soltanto quando l'esercizio esiste gia e la programmazione non crea mai
-elementi del catalogo personale.
+valorizzato quando l'esercizio esiste nel catalogo. Il flusso Telegram puo
+conservare una prescrizione senza riferimento; l'editor web richiede invece un
+esercizio posseduto e ne salva nome e nome normalizzato come snapshot della
+versione.
 
 ### 3.2 User
 
@@ -165,7 +169,8 @@ Sono consentiti piu workout dello stesso utente nella stessa data.
 Non e solamente una tabella di associazione: conserva anche:
 
 - la posizione dell'esercizio nel workout;
-- eventuali note relative a quell'esecuzione.
+- eventuali note relative a quell'esecuzione;
+- la riga della scheda da cui e stata registrata una serie sul web, se presente.
 
 Lo stesso esercizio puo comparire piu volte nello stesso workout. Non viene quindi imposto un vincolo di unicita su `(workout_id, exercise_id)`.
 
@@ -453,7 +458,8 @@ Indice per la history:
 | `user_id` | `UUID` | no | - | Ownership ridondante e verificabile |
 | `workout_id` | `UUID` | no | - | Workout contenitore |
 | `exercise_id` | `UUID` | no | - | Esercizio del catalogo personale |
-| `log_batch_id` | `UUID` | no | - | Identifica le occorrenze create dallo stesso messaggio |
+| `program_workout_item_id` | `UUID` | si | - | Riga della versione della scheda collegata all'allenamento |
+| `log_batch_id` | `UUID` | no | - | Identifica le occorrenze create dallo stesso messaggio o salvataggio web |
 | `position` | `SMALLINT` | no | - | Ordine nel workout |
 | `notes` | `TEXT` | si | - | Note sull'esecuzione |
 
@@ -462,6 +468,7 @@ Vincoli:
 - primary key su `id`;
 - composite foreign key `(user_id, workout_id) -> workout(user_id, id)`;
 - composite foreign key `(user_id, exercise_id) -> exercise(user_id, id)`;
+- foreign key `program_workout_item_id -> program_workout_item(id)` con `ON DELETE SET NULL`;
 - unique `(workout_id, position)`;
 - unique `(user_id, id)` per la foreign key composite dei set;
 - check `position > 0`;

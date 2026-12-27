@@ -15,6 +15,7 @@ from app.infrastructure.database.models import (
     Exercise as ExerciseRecord,
     ProgramWorkout,
     ProgramWorkoutItem,
+    ProgramWorkoutSeries,
     WebAccount,
     WebSession,
 )
@@ -171,8 +172,13 @@ async def test_web_can_rename_an_owned_exercise_without_rewriting_programs(
     program_id = uuid4()
     async with session_factory() as session:
         session.add(
+            ProgramWorkoutSeries(id=program_id, user_id=user_id)
+        )
+        session.add(
             ProgramWorkout(
                 id=program_id,
+                series_id=program_id,
+                version=1,
                 user_id=user_id,
                 day_number=1,
                 alias="Push",

@@ -14,6 +14,7 @@ from app.domain.models import Workout, WorkoutExercise
 class CommandOperation(StrEnum):
     CREATE_WORKOUT = "create_workout"
     ADD_WORKOUT_EXERCISE = "add_workout_exercise"
+    CORRECT_WORKOUT_SET = "correct_workout_set"
     LOG_WORKOUT_MESSAGE = "log_workout_message"
     COMPLETE_WORKOUT = "complete_workout"
     CANCEL_WORKOUT = "cancel_workout"

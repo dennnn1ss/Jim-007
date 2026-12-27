@@ -13,11 +13,10 @@ from app.api.schemas import (
     ExerciseListResponse,
     ExerciseResponse,
     RenameExerciseRequest,
-    WorkoutHistoryPageResponse,
     exercise_history_page_response,
-    workout_history_page_response,
 )
 from app.api.web_security import WebAuth, WebAuthCsrf, require_safe_public_mutation
+from app.api.web_workout_schemas import WebWorkoutHistoryPageResponse, web_workout_response
 from app.application.exercises import CreateExercise, RenameExercise
 from app.application.history import (
     ListExerciseCatalog,
@@ -29,17 +28,20 @@ from app.application.history import (
 router = APIRouter(prefix="/api/me", tags=["web-history"])
 
 
-@router.get("/workouts", response_model=WorkoutHistoryPageResponse)
+@router.get("/workouts", response_model=WebWorkoutHistoryPageResponse)
 async def list_my_workouts(
     context: WebAuth,
     uow_factory: UowFactory,
     limit: Annotated[int, Query(ge=1, le=20)] = 10,
     cursor: Annotated[str | None, Query(min_length=1, max_length=1024)] = None,
-) -> WorkoutHistoryPageResponse:
+) -> WebWorkoutHistoryPageResponse:
     page = await ListWorkoutHistory(uow_factory).execute(
         user_id=context.user_id, limit=limit, cursor=cursor
     )
-    return workout_history_page_response(page)
+    return WebWorkoutHistoryPageResponse(
+        items=tuple(web_workout_response(workout) for workout in page.items),
+        next_cursor=page.next_cursor,
+    )
 
 
 @router.get("/exercises", response_model=ExerciseListResponse)

@@ -10,7 +10,7 @@ from app.application.commands import (
     PlannedExerciseInput, ProgramWorkoutInterpretation,
     WorkoutLogInterpretation, WorkoutStartInterpretation,
 )
-from app.infrastructure.database.models import Exercise, ProgramWorkout
+from app.infrastructure.database.models import Exercise, ProgramWorkout, Workout
 from app.infrastructure.database.uow import SqlAlchemyUnitOfWork
 from app.main import app
 
@@ -69,6 +69,10 @@ async def test_program_workout_lifecycle_and_last_exercise(session_factory, tele
             assert [item["target_sets"] for item in created.json()["program_workout"]["items"]] == [3, 2]
             async with session_factory() as session:
                 assert await session.scalar(select(func.count()).select_from(Exercise)) == 0
+                first_program = await session.scalar(select(ProgramWorkout))
+                assert first_program is not None
+                assert first_program.version == 1
+                series_id = first_program.series_id
 
             opened = await client.post(
                 "/internal/workout-events", headers=_headers("workout:open:1"),
@@ -110,6 +114,21 @@ async def test_program_workout_lifecycle_and_last_exercise(session_factory, tele
             )
             assert edited.status_code == 200, edited.text
             assert edited.json()["kind"] == "edited"
+            async with session_factory() as session:
+                versions = tuple(await session.scalars(
+                    select(ProgramWorkout)
+                    .where(ProgramWorkout.series_id == series_id)
+                    .order_by(ProgramWorkout.version)
+                ))
+                assert [item.version for item in versions] == [1, 2]
+                assert all(item.series_id == series_id for item in versions)
+                assert versions[0].deactivated_at is not None
+                assert versions[1].deactivated_at is None
+                completed_workout = await session.scalar(
+                    select(Workout).where(Workout.status == "completed")
+                )
+                assert completed_workout is not None
+                assert completed_workout.program_workout_id == versions[0].id
 
             reset = await client.post(
                 "/internal/program-events", headers=_headers("program:reset:1"),

@@ -109,6 +109,9 @@ class ProcessProgramEvent:
                 normalized_alias = normalize_exercise_name(alias)
                 if any(item.day_number == day_number or item.normalized_alias == normalized_alias for item in active):
                     raise ProgramWorkoutConflictError("An active programmed workout already uses this number or alias")
+                series_id = uuid4()
+                version = 1
+                await uow.program_workouts.create_series(series_id, user.id)
             else:
                 selector = clean_required_text(command.selector or "")
                 normalized_selector = selector if selector.isdecimal() else normalize_exercise_name(selector)
@@ -118,6 +121,8 @@ class ProcessProgramEvent:
                 day_number = previous.day_number
                 alias = previous.alias
                 normalized_alias = previous.normalized_alias
+                series_id = previous.series_id
+                version = previous.version + 1
                 await uow.program_workouts.deactivate(previous.id, user.id)
 
             catalog_by_id = {item.id: item for item in await uow.exercises.list_for_user(user.id)}
@@ -138,7 +143,8 @@ class ProcessProgramEvent:
                     item.target_sets, item.target_repetitions, item.rest_seconds,
                 ))
             program = await uow.program_workouts.create(
-                program_workout_id=program_id, user_id=user.id,
+                program_workout_id=program_id, series_id=series_id, version=version,
+                user_id=user.id,
                 day_number=int(day_number), alias=alias,
                 normalized_alias=normalized_alias, notes=command.notes,
                 items=tuple(rows),
