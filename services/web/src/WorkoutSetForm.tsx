@@ -91,7 +91,7 @@ export function WorkoutSetForm({ordinal, unit, previous, editing, values, busy, 
               aria-invalid={showLoadError} className={!editing && !values.weight && initialLoad ? "text-moss" : undefined}
               disabled={bodyweight}
               value={bodyweight ? "" : editing ? enteredWeight : values.weight || (activeField === "weight" ? "" : initialLoad)}
-              onChange={event => onChange({...values, weight: event.target.value})}
+              onChange={event => onChange({...values, weight: event.target.value, bodyweight: false})}
               onKeyDown={event => { if (!editing && initialLoad && event.key === "Enter" && !event.currentTarget.value) event.preventDefault(); }}
               onFocus={() => setActiveField("weight")} onBlur={() => setActiveField(null)} />
             {showLoadError && <span className="mt-1 block text-sm text-red-800" id="workout-load-error">

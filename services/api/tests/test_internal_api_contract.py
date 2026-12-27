@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
 sys.path.insert(0, str(Path(__file__).parents[1]))
 
@@ -21,6 +21,7 @@ from app.api.schemas import (
     ProgramEventResponse,
     WorkoutEventRequest,
     WorkoutEventResponse,
+    WorkoutResponse,
     WorkoutStatusRequest,
     WorkoutStatusResponse,
 )
@@ -76,6 +77,21 @@ def _kind_values(schema: object) -> set[str]:
 
 def test_filtered_openapi_snapshot_is_current() -> None:
     assert CONTRACT_PATH.read_text(encoding="utf-8") == serialized_contract()
+
+
+def test_v2_workout_response_keeps_its_strict_shape() -> None:
+    interaction = next(
+        item for item in _manifest()["interactions"] if item["id"] == "workout-free-completed"
+    )
+    body = interaction["response"]["workout"]
+    workout = WorkoutResponse.model_validate(body)
+    assert workout.model_dump(mode="json") == body
+    assert set(body) == {
+        "id", "user_id", "performed_on", "status", "notes", "created_at",
+        "completed_at", "program_workout", "exercises",
+    }
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        WorkoutResponse.model_validate({**body, "distinct_exercise_count": 1})
 
 
 def test_load_response_preserves_decimal_string_contract() -> None:

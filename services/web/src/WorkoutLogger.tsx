@@ -2,59 +2,20 @@ import {useEffect, useRef, useState} from "react";
 import {Link, useNavigate} from "react-router-dom";
 import {useMutation, useQuery, useQueryClient} from "@tanstack/react-query";
 import {
-  ApiError, type PerformedSet, type ProgramVersion, type SetValues, type WebWorkout, type WorkoutDraft,
-  workoutApi, workoutDraftKey,
+  ApiError, type Exercise, type PerformedSet, type SetValues, type WebWorkout, type WorkoutDraft,
+  type WorkoutSetReference, historyApi, workoutApi, workoutDraftKey,
 } from "./api";
 import {LoadingCards, QueryError} from "./History";
 import {formatDate} from "./date";
+import {ExercisePicker} from "./ExercisePicker";
+import {StartWorkoutButton} from "./WorkoutEntry";
 import {WorkoutSetForm, type SetEntry} from "./WorkoutSetForm";
 import {WorkoutStopwatch} from "./WorkoutStopwatch";
 import {
-  activeWorkoutPath, clearWorkoutStopwatch, formatWorkoutLoad, groupWorkoutExercises, newWorkoutCommandKey, programVersionPath,
+  clearWorkoutStopwatch, formatWorkoutLoad, freeExerciseGroup, groupWorkoutExercises, newWorkoutCommandKey,
+  numberOccurrenceSets, programVersionPath,
   type WorkoutExerciseGroup,
 } from "./workoutView";
-
-export function StartWorkoutButton({program}: {program: ProgramVersion}) {
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const attempt = useRef<{programId: string; key: string} | null>(null);
-  const mutation = useMutation({
-    mutationFn: ({programId, key}: {programId: string; key: string}) => workoutApi.start(programId, key),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({queryKey: workoutDraftKey});
-      navigate(activeWorkoutPath);
-    },
-    onError: async (error) => {
-      if (error instanceof ApiError && error.status === 409 && error.code !== "active_workout_exists") {
-        await queryClient.invalidateQueries({queryKey: ["program", program.series_id]});
-      }
-    },
-  });
-  const activeExists = mutation.error instanceof ApiError && mutation.error.code === "active_workout_exists";
-  const start = () => {
-    if (attempt.current?.programId !== program.id) {
-      attempt.current = {programId: program.id, key: newWorkoutCommandKey()};
-    }
-    mutation.mutate(attempt.current);
-  };
-
-  if (activeExists) {
-    return (
-      <div className="space-y-1">
-        <Link className="button" to={activeWorkoutPath}>Resume workout</Link>
-        <p role="status" className="text-sm text-moss">You already have an active workout.</p>
-      </div>
-    );
-  }
-  return (
-    <div className="space-y-1">
-      <button type="button" className="button" disabled={mutation.isPending} onClick={start}>
-        {mutation.isPending ? "Starting…" : "Start workout"}
-      </button>
-      {mutation.error && <p role="alert" className="text-sm text-red-800">{mutation.error.message}</p>}
-    </div>
-  );
-}
 
 export function ActiveWorkoutPage() {
   const query = useQuery({
@@ -82,9 +43,10 @@ export function ActiveWorkoutPage() {
       <section className="mx-auto max-w-2xl px-4 py-10 sm:px-6">
         <div className="card space-y-4">
           <h1 className="text-3xl font-extrabold">No active workout</h1>
-          <p className="text-moss">Open a program to start logging your sets.</p>
+          <p className="text-moss">Start a free workout or open a program to log your sets.</p>
           <div className="flex flex-wrap gap-2">
-            <Link className="button" to="/programs">View programs</Link>
+            <StartWorkoutButton />
+            <Link className="button-secondary" to="/programs">View programs</Link>
             <Link className="button-secondary" to="/workouts">Workout history</Link>
           </div>
         </div>
@@ -102,7 +64,7 @@ export function ActiveWorkoutPage() {
 }
 
 type WorkoutAction =
-  | {kind: "save"; itemId: string; entryKey: string; ordinal: number; values: SetValues}
+  | {kind: "save"; reference: WorkoutSetReference; groupId: string; entryKey: string; ordinal: number; values: SetValues}
   | {kind: "correct"; setId: string; groupId: string; entryKey: string; values: SetValues; expected: SetValues}
   | {kind: "complete"; reviewToken: string}
   | {kind: "discard"};
@@ -112,8 +74,15 @@ const emptyEntry: SetEntry = {};
 
 function readSaveAttempt(key: string) {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(key) ?? "null") as SaveAttempt | null;
-    return saved?.action.kind === "save" && typeof saved.key === "string" ? saved : null;
+    const saved = JSON.parse(sessionStorage.getItem(key) ?? "null") as
+      (SaveAttempt & {action: SaveAttempt["action"] & {itemId?: string}}) | null;
+    if (saved?.action.kind !== "save" || typeof saved.key !== "string") return null;
+    // Older clients stored a planned item directly on the action.
+    if (!saved.action.reference && saved.action.itemId) {
+      const {itemId, ...action} = saved.action;
+      return {...saved, action: {...action, reference: {kind: "plan" as const, itemId}, groupId: itemId}};
+    }
+    return saved.action.reference ? saved : null;
   } catch {
     return null;
   }
@@ -142,21 +111,38 @@ function description(count: number, noun: string) {
 function WorkoutLogger({draft, refreshFailed, refresh}: {draft: WorkoutDraft; refreshFailed: boolean; refresh: () => void}) {
   const {workout} = draft;
   const program = workout.program_workout;
+  const [localExercises, setLocalExercises] = useState<Exercise[]>([]);
   const groups = groupWorkoutExercises(workout);
+  if (!program) {
+    for (const exercise of localExercises) {
+      const local = freeExerciseGroup(exercise);
+      if (!groups.some(group => group.id === local.id)) groups.push(local);
+    }
+  }
   const planned = groups.filter(group => group.item);
   const [selectedId, setSelectedId] = useState(groups[0]?.id);
   const selected = groups.find(group => group.id === selectedId) ?? groups[0];
   const selectedIndex = selected?.item ? planned.indexOf(selected) : -1;
   const next = selectedIndex >= 0 ? planned[selectedIndex + 1] : undefined;
   const ordinal = (selected?.sets.length ?? 0) + 1;
-  const previous = selected?.item ? draft.previous_sets[selected.item.id]?.[ordinal - 1] : undefined;
-  const [mode, setMode] = useState<"log" | "review" | "discard">("log");
+  const [mode, setMode] = useState<"log" | "pick" | "review" | "discard">("log");
+  const selectedExerciseId = !program ? selected?.exercise?.id : undefined;
+  const latest = useQuery({
+    queryKey: ["exercise-history", selectedExerciseId, "latest-reference"],
+    queryFn: () => historyApi.exerciseHistory(selectedExerciseId!, 1),
+    enabled: !!selectedExerciseId && mode === "log",
+    refetchOnWindowFocus: "always",
+  });
+  const historicalSets = numberOccurrenceSets(
+    latest.data && latest.data.exercise.id === selectedExerciseId ? latest.data.items[0]?.occurrences ?? [] : [],
+  ).flatMap(occurrence => occurrence.sets);
+  const previous = selected?.item ? draft.previous_sets[selected.item.id]?.[ordinal - 1] : historicalSets[ordinal - 1];
   const [listOpen, setListOpen] = useState(false);
   const [extraSets, setExtraSets] = useState<Record<string, boolean>>({});
   const [edits, setEdits] = useState<Record<string, PerformedSet>>({});
   const editing = selected ? edits[selected.id] : undefined;
   const [entries, setEntries] = useState<Record<string, SetEntry>>({});
-  const entryKey = editing ? `edit:${editing.id}` : `new:${selected?.id}`;
+  const entryKey = editing ? `edit:${editing.id}` : program ? `new:${selected?.id}` : `new:${selected?.id}:${ordinal}`;
   const [notice, setNotice] = useState("");
   const [conflictedSet, setConflictedSet] = useState<string>();
   const editConflict = !!editing && editing.id === conflictedSet;
@@ -208,7 +194,7 @@ function WorkoutLogger({draft, refreshFailed, refresh}: {draft: WorkoutDraft; re
   const mutation = useMutation({
     mutationFn: async ({action, key}: {action: WorkoutAction; signature: string; key: string}) => {
       switch (action.kind) {
-        case "save": return workoutApi.saveSet(workout.id, action.itemId, action.values, key);
+        case "save": return workoutApi.saveSet(workout.id, action.reference, action.values, key);
         case "correct": return workoutApi.correctSet(workout.id, action.setId, action.values, action.expected, key);
         case "complete": return workoutApi.complete(workout.id, action.reviewToken, key);
         case "discard": return workoutApi.discard(workout.id, key);
@@ -223,7 +209,9 @@ function WorkoutLogger({draft, refreshFailed, refresh}: {draft: WorkoutDraft; re
         else closeEdit(action.groupId);
         setNotice(action.kind === "save" ? `Set ${action.ordinal} saved.` : "Correction saved.");
         setConflictedSet(undefined);
-        if (action.kind === "save") setExtraSets(current => ({...current, [action.itemId]: false}));
+        if (action.kind === "save" && action.reference.kind === "plan") {
+          setExtraSets(current => ({...current, [action.groupId]: false}));
+        }
         window.requestAnimationFrame(() => {
           titleRef.current?.focus({preventScroll: true});
           revealPrimaryAction(logCard.current);
@@ -278,9 +266,22 @@ function WorkoutLogger({draft, refreshFailed, refresh}: {draft: WorkoutDraft; re
   const save = (values: SetValues) => {
     if (editing && selected) {
       perform({kind: "correct", setId: editing.id, groupId: selected.id, entryKey, expected: performedValues(editing), values});
-    } else if (selected?.item) {
-      perform({kind: "save", itemId: selected.item.id, entryKey, ordinal, values});
+    } else if (selected?.item || (!program && selected?.exercise)) {
+      const reference: WorkoutSetReference = selected.item
+        ? {kind: "plan", itemId: selected.item.id}
+        : {kind: "exercise", exerciseId: selected.exercise!.id};
+      perform({kind: "save", reference, groupId: selected.id, entryKey, ordinal, values});
     }
+  };
+  const selectExercise = (exercise: Exercise) => {
+    const group = freeExerciseGroup(exercise);
+    setLocalExercises(current => current.some(item => item.id === exercise.id) ? current : [...current, exercise]);
+    setSelectedId(group.id);
+    setMode("log");
+    setListOpen(false);
+    setNotice("");
+    mutation.reset();
+    window.requestAnimationFrame(() => titleRef.current?.focus({preventScroll: true}));
   };
   const startEdit = (set: PerformedSet) => {
     if (!selected) return;
@@ -300,14 +301,21 @@ function WorkoutLogger({draft, refreshFailed, refresh}: {draft: WorkoutDraft; re
     setListOpen(false);
     mutation.reset();
   };
-  const reviewedGroups = review ? groupWorkoutExercises(review.workout) : [];
+  const reviewedGroups = review ? groupWorkoutExercises(review.workout).filter(group => !!program || group.sets.length > 0) : [];
   const setCount = reviewedGroups.reduce((count, group) => count + group.sets.length, 0);
-  const showForm = !!editing || !!selected?.item && (ordinal <= selected.item.target_sets || extraSets[selected.id]);
+  const exerciseCount = !program
+    ? review?.workout.distinct_exercise_count ?? reviewedGroups.length
+    : reviewedGroups.filter(group => group.sets.length > 0).length;
+  const showForm = !!editing || (!!selected && !program) || !!selected?.item && (ordinal <= selected.item.target_sets || extraSets[selected.id]);
   const busy = mutation.isPending;
   const locked = busy || !!pendingSave;
   const retrySave = () => {
     if (!pendingSave || busy) return;
     mutation.mutate({...pendingSave, signature: JSON.stringify(pendingSave.action)});
+  };
+  const closePicker = () => {
+    setMode("log");
+    window.requestAnimationFrame(() => titleRef.current?.focus({preventScroll: true}));
   };
 
   return (
@@ -315,7 +323,7 @@ function WorkoutLogger({draft, refreshFailed, refresh}: {draft: WorkoutDraft; re
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="eyebrow">{formatDate(workout.performed_on)}</p>
-          <h1 className="mt-1 text-3xl font-extrabold sm:text-4xl">{program?.alias ?? "Active workout"}</h1>
+          <h1 className="mt-1 text-3xl font-extrabold sm:text-4xl">{program?.alias ?? "Free workout"}</h1>
         </div>
         {program && <Link className="min-h-11 content-center text-sm font-bold underline" to={programVersionPath(program)}>View plan version {program.version}</Link>}
       </header>
@@ -334,6 +342,10 @@ function WorkoutLogger({draft, refreshFailed, refresh}: {draft: WorkoutDraft; re
         </div>
       )}
       {notice && <p role="status" className="sr-only">{notice}</p>}
+
+      {mode === "pick" && <div className="mt-5">
+        <ExercisePicker onSelect={selectExercise} onCancel={closePicker} />
+      </div>}
 
       {mode === "log" && (
         <>
@@ -361,6 +373,8 @@ function WorkoutLogger({draft, refreshFailed, refresh}: {draft: WorkoutDraft; re
                       </button>
                     </li>
                   ))}
+                  {!program && <li><button type="button" className="button-secondary mt-1 w-full" disabled={locked}
+                    onClick={() => changeMode("pick")}>Add exercise</button></li>}
                 </ul>
               )}
             </div>
@@ -373,6 +387,11 @@ function WorkoutLogger({draft, refreshFailed, refresh}: {draft: WorkoutDraft; re
                   Target {selected.item.target_sets} × {selected.item.target_repetitions}{selected.item.rest_seconds ? ` · Rest ${selected.item.rest_seconds} s` : ""}
                 </p>
               )}
+              {!program && selected && latest.isLoading && <p role="status" className="mt-2 text-sm text-moss">Loading previous performance.</p>}
+              {!program && selected && latest.error && <div role="status" className="mt-2 text-sm text-moss">
+                <p>Previous performance could not be loaded. You can enter a set manually.</p>
+                <button type="button" className="min-h-11 font-bold underline" onClick={() => void latest.refetch()}>Retry history</button>
+              </div>}
               {showForm && selected && (
                 <div className="mt-5 border-t border-ink/10 pt-4">
                   <WorkoutSetForm
@@ -402,7 +421,12 @@ function WorkoutLogger({draft, refreshFailed, refresh}: {draft: WorkoutDraft; re
                   {next && <button type="button" data-workout-action className="button" disabled={locked} onClick={() => select(next)}>Next exercise</button>}
                 </div>
               )}
-              {!selected && <p className="mt-2 text-moss">There are no saved sets in this draft.</p>}
+              {!selected && (!program ? <div className="mt-3 space-y-3">
+                <p className="text-moss">Add an exercise to start logging sets.</p>
+                <button type="button" className="button" disabled={locked} onClick={() => changeMode("pick")}>Add exercise</button>
+              </div> : <p className="mt-2 text-moss">There are no saved sets in this draft.</p>)}
+              {!program && selected && <button type="button" className="button-secondary mt-4" disabled={locked}
+                onClick={() => changeMode("pick")}>Add exercise</button>}
             </article>
             {selected && (
               <section className="card p-4 sm:p-6" aria-labelledby="saved-sets">
@@ -433,7 +457,7 @@ function WorkoutLogger({draft, refreshFailed, refresh}: {draft: WorkoutDraft; re
       {mode === "review" && (
         <section ref={reviewCard} className="card mt-5 max-w-2xl" aria-labelledby="workout-review">
           <h2 id="workout-review" tabIndex={-1} className="text-2xl font-extrabold outline-none">Workout review</h2>
-          <p className="mt-2 text-sm text-moss">{description(reviewedGroups.filter(group => group.sets.length > 0).length, "exercise")} · {description(setCount, "set")} saved</p>
+          <p className="mt-2 text-sm text-moss">{description(exerciseCount, "exercise")} · {description(setCount, "set")} saved</p>
           <ul className="mt-4 divide-y divide-ink/10">
             {reviewedGroups.map(group => (
               <li key={group.id} className="py-3 text-sm">

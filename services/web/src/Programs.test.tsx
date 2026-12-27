@@ -32,6 +32,28 @@ function authenticate() {
 }
 
 describe("program management", () => {
+  it("refreshes the pinned program when starting a stale version conflicts", async () => {
+    authenticate();
+    let reads = 0;
+    let sent: unknown;
+    server.use(
+      http.get("/api/me/programs/series-1", () => {
+        reads += 1;
+        const program = reads === 1 ? activeProgram : {...activeProgram, active: false};
+        return HttpResponse.json({program, versions: [program], history: []});
+      }),
+      http.post("/api/me/workouts", async ({request}) => {
+        sent = await request.json();
+        return HttpResponse.json({detail: {code: "program_workout_conflict", message: "Version is no longer active"}}, {status: 409});
+      }),
+    );
+    renderAt("/programs/series-1?version=2");
+    await userEvent.click(await screen.findByRole("button", {name: "Start workout"}));
+    await waitFor(() => expect(reads).toBeGreaterThan(1));
+    expect(sent).toEqual({program_workout_id: "p2"});
+    expect(await screen.findByRole("link", {name: "Restore this version"})).toBeInTheDocument();
+  });
+
   it("switches between active and archived series without duplicating versions", async () => {
     authenticate();
     server.use(http.get("/api/me/programs", ({request}) => {
@@ -105,6 +127,25 @@ describe("program management", () => {
     await userEvent.click(screen.getByRole("button", {name: "Create program"}));
     expect(await screen.findByRole("alert")).toHaveTextContent("Day or alias is already used");
     expect(screen.getByLabelText("Alias")).toHaveValue("Push");
+  });
+
+  it("selects the canonical existing exercise after retrying inline creation", async () => {
+    authenticate();
+    let attempts = 0;
+    server.use(
+      http.get("/api/me/exercises", () => HttpResponse.json({items: exercises})),
+      http.post("/api/me/exercises", () => ++attempts === 1
+        ? HttpResponse.json({detail: {message: "Please retry"}}, {status: 500})
+        : HttpResponse.json({exercise: exercises[0], created: false})),
+    );
+    renderAt("/programs/new");
+    await userEvent.click(await screen.findByRole("button", {name: "Add exercise to library"}));
+    await userEvent.type(screen.getByLabelText("New exercise name"), "bench press");
+    await userEvent.click(screen.getByRole("button", {name: "Save and select"}));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Please retry");
+    await userEvent.click(screen.getByRole("button", {name: "Save and select"}));
+    expect(await screen.findByDisplayValue("Bench Press")).toBeInTheDocument();
+    expect(screen.getAllByRole("option", {name: "Bench Press"})).toHaveLength(1);
   });
 
   it("selects a historical version, offers restore, and archives with confirmation", async () => {

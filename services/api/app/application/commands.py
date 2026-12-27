@@ -324,6 +324,8 @@ class AddExerciseToWorkoutCommand(CommandModel):
     ]
     sets: tuple[PerformedSetInput, ...] = Field(min_length=1)
     notes: str | None = None
+    require_free_workout: bool = False
+    require_preferred_load_unit: bool = False
 
 
 class WorkoutSetValues(CommandModel):

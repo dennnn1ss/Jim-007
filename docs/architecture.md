@@ -99,6 +99,25 @@ Il riepilogo consente di completare un allenamento con almeno una serie salvata 
 richiede una nuova conferma se i dati sono cambiati dopo la revisione.
 Il cronometro conserva il proprio stato nel browser per la durata della bozza.
 
+Lo stesso endpoint di avvio accetta `{}` o `{"program_workout_id": null}` per
+una sessione libera alla data locale dell'account. Il riferimento a una scheda
+attiva resta facoltativo e identifica la versione fissata all'avvio.
+`POST /api/me/workouts/{id}/sets` accetta esattamente uno fra
+`program_workout_item_id` ed `exercise_id`, insieme a `repetitions`,
+`load_value` e `load_unit`. Per il percorso libero l'esercizio deve appartenere
+all'account e la bozza non deve avere una scheda. Entrambi i percorsi usano
+`CreateWorkout` e `AddExerciseToWorkout`, con blocco della bozza, controllo
+dell'unita preferita e idempotenza. Ogni salvataggio web conserva la propria
+occorrenza e il proprio batch, condivisi con l'undo di Telegram.
+
+La proiezione web include `distinct_exercise_count`, calcolato dagli ID
+degli esercizi senza modificare le occorrenze. Il contratto interno v2 mantiene
+la forma originale delle risposte. Il bot ricava il totale delle sessioni libere
+dagli ID presenti nelle occorrenze e conserva il conteggio delle occorrenze per
+le sessioni pianificate. Il catalogo e lo storico degli esercizi esistenti forniscono
+selezione e suggerimenti al browser. Non sono necessarie migrazioni o nuovi
+record per le selezioni non ancora salvate.
+
 Quando `/workout` riceve un argomento, l'interprete sceglie tramite structured
 output tra data e giornata attiva. Il backend valida l'ID restituito, apre il draft
 alla data locale corrente e collega la versione della giornata. La risposta include

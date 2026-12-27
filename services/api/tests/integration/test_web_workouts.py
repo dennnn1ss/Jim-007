@@ -10,6 +10,9 @@ from sqlalchemy import text
 
 from app.api.dependencies import get_uow_factory, get_workout_text_interpreter
 from app.api.web_security import SESSION_COOKIE
+from app.application.commands import (
+    InterpretedExercise, InterpretationStatus, PerformedSetInput, WorkoutLogInterpretation,
+)
 from app.config import get_settings
 from app.infrastructure.database.models import (
     AppUser, PerformedSet, ProgramWorkoutItem, WebAccount, WebSession,
@@ -105,12 +108,12 @@ async def review_body(client):
     return {"review_token": response.json()["review_token"]}
 
 
-async def telegram_event(client, subject, action):
+async def telegram_event(client, subject, action, text=None):
     return await write(
         client,
         {"Authorization": f"Bearer {get_settings().internal_api_token.get_secret_value()}"},
         "POST", "/internal/workout-events",
-        {"provider": "telegram", "provider_subject": str(subject), "action": action},
+        {"provider": "telegram", "provider_subject": str(subject), "action": action, "text": text},
     )
 
 
@@ -374,3 +377,164 @@ async def test_preferred_unit_applies_to_web_loads_and_preserves_a_reps_only_cor
     draft = (await client.get(f"{WORKOUTS}/draft")).json()
     actual = draft["workout"]["exercises"][0]["sets"][0]
     assert (actual["repetitions"], Decimal(actual["load"]["value"]), actual["load"]["unit"]) == (9, Decimal("165"), "lb")
+
+
+async def test_free_start_append_validation_and_original_hashes(
+    workout_client, session_factory, telegram_identity_factory, monkeypatch,
+):
+    client = workout_client
+    subject = 72503
+    user_id = await telegram_identity_factory(subject)
+    auth = await sign_in(client, session_factory, user_id)
+    async with session_factory.begin() as session:
+        user = await session.get(AppUser, user_id)
+        user.timezone = "Pacific/Kiritimati"
+        user.preferred_load_unit = "lb"
+    bench = await exercise(client, auth, "Bench Press")
+    program = await plan(client, auth, "Push", [bench])
+    start_key = str(uuid4())
+    started = await write(client, auth, "POST", WORKOUTS, {}, key=start_key)
+    assert started.status_code == 201, started.text
+    workout = started.json()
+    assert workout["performed_on"] == datetime.now(ZoneInfo("Pacific/Kiritimati")).date().isoformat()
+    assert workout["program_workout"] is None and workout["exercises"] == []
+    replay = await write(client, auth, "POST", WORKOUTS, {"program_workout_id": None}, key=start_key)
+    assert replay.status_code == 200 and replay.json()["id"] == workout["id"]
+    blocked = await telegram_event(client, subject, "open")
+    assert blocked.status_code == 409 and blocked.json()["detail"]["workout_id"] == workout["id"]
+    competing = await write(client, auth, "POST", WORKOUTS, {"program_workout_id": program["id"]})
+    assert competing.status_code == 409 and competing.json()["detail"]["workout_id"] == workout["id"]
+
+    path = f"{WORKOUTS}/{workout['id']}/sets"
+    for body in (
+        set_values(8), {"exercise_id": bench, "program_workout_item_id": program["items"][0]["id"], **set_values(8)},
+        {"exercise_id": bench, **set_values(0)}, {"exercise_id": bench, **set_values(-1)},
+        {"exercise_id": bench, **set_values(8, "-1", "lb")},
+        {"exercise_id": bench, **set_values(8, "10", None)},
+        {"exercise_id": bench, **set_values(8, None, "lb")},
+    ):
+        assert (await write(client, auth, "POST", path, body)).status_code == 422
+    assert (await write(client, auth, "POST", path, {"exercise_id": bench, **set_values(8, "10", "kg")})).status_code == 409
+    assert (await save_set(client, auth, workout, program["items"][0], set_values(8))).status_code == 404
+
+    foreign_id = await telegram_identity_factory(72504)
+    owner_cookie = client.cookies.get(SESSION_COOKIE)
+    foreign_auth = await sign_in(client, session_factory, foreign_id)
+    foreign_exercise = await exercise(client, foreign_auth, "Foreign")
+    assert (await write(client, foreign_auth, "POST", path, {"exercise_id": foreign_exercise, **set_values(8)})).status_code == 404
+    assert (await write(client, foreign_auth, "DELETE", f"{WORKOUTS}/{workout['id']}", {})).status_code == 409
+    client.cookies.set(SESSION_COOKIE, owner_cookie)
+    assert (await client.get(f"{WORKOUTS}/draft")).json()["workout"]["id"] == workout["id"]
+    assert (await write(client, auth, "POST", path, {"exercise_id": foreign_exercise, **set_values(8)})).status_code == 404
+
+    append_key = str(uuid4())
+    values = {"exercise_id": bench, **set_values(8, "80", "lb")}
+    attempts = await asyncio.gather(
+        write(client, auth, "POST", path, values, key=append_key),
+        write(client, auth, "POST", path, values, key=append_key),
+    )
+    assert [attempt.status_code for attempt in attempts] == [204, 204]
+    assert (await write(client, auth, "POST", path, {"exercise_id": bench, **set_values(7)})).status_code == 204
+    draft = (await client.get(f"{WORKOUTS}/draft")).json()["workout"]
+    assert draft["distinct_exercise_count"] == 1
+    assert len(draft["exercises"]) == 2
+    assert all(item["program_workout_item_id"] is None for item in draft["exercises"])
+    assert draft["exercises"][1]["sets"][0]["load"] is None
+    assert (await write(client, auth, "DELETE", f"{WORKOUTS}/{workout['id']}", {})).status_code == 204
+
+    planned = await start(client, auth, program)
+    assert (await write(client, auth, "POST", f"{WORKOUTS}/{planned['id']}/sets", values)).status_code == 409
+    planned_key = str(uuid4())
+    item = program["items"][0]
+    assert (await save_set(client, auth, planned, item, set_values(8), key=planned_key)).status_code == 204
+    assert (await save_set(client, auth, planned, item, set_values(8), key=planned_key)).status_code == 204
+
+
+async def test_free_cross_client_undo_correction_review_and_statistics(
+    workout_client, session_factory, telegram_identity_factory, monkeypatch,
+):
+    client = workout_client
+    subject = 72505
+    user_id = await telegram_identity_factory(subject)
+    auth = await sign_in(client, session_factory, user_id)
+    bench = await exercise(client, auth, "Bench Press")
+    row = await exercise(client, auth, "Row")
+
+    class Interpreter:
+        async def interpret_exercises(self, *, text, **kwargs):
+            if text == "unclear":
+                return WorkoutLogInterpretation(
+                    status=InterpretationStatus.NEEDS_CLARIFICATION,
+                    clarification_message="Which exercise?",
+                )
+            return WorkoutLogInterpretation(
+                status=InterpretationStatus.READY,
+                exercises=(InterpretedExercise(
+                    catalog_exercise_id=UUID(row), name="Row",
+                    sets=(PerformedSetInput(repetitions=10),), notes="controlled",
+                ),),
+            )
+
+    monkeypatch.setitem(app.dependency_overrides, get_workout_text_interpreter, Interpreter)
+    opened = await telegram_event(client, subject, "open")
+    assert opened.status_code == 200, opened.text
+    workout = opened.json()["workout"]
+    assert (await write(client, auth, "POST", WORKOUTS, {})).status_code == 409
+    assert (await client.get(f"{WORKOUTS}/draft")).json()["workout"]["id"] == workout["id"]
+    finish = f"{WORKOUTS}/{workout['id']}/complete"
+    assert (await write(client, auth, "POST", finish, await review_body(client))).status_code == 409
+    path = f"{WORKOUTS}/{workout['id']}/sets"
+    assert (await write(client, {"Origin": ORIGIN}, "POST", path, {"exercise_id": bench, **set_values(8)})).status_code == 403
+    clarification = await telegram_event(client, subject, "log", "unclear")
+    assert clarification.status_code == 200 and clarification.json()["kind"] == "needs_clarification"
+    assert (await write(client, auth, "POST", path, {"exercise_id": bench, **set_values(8)})).status_code == 204
+    assert (await write(client, auth, "POST", path, {"exercise_id": bench, **set_values(7)})).status_code == 204
+    undone = await telegram_event(client, subject, "undo")
+    assert undone.status_code == 200, undone.text
+    assert len(undone.json()["removed_exercises"]) == 1
+    assert undone.json()["removed_exercises"][0]["sets"][0]["repetitions"] == 7
+    assert "distinct_exercise_count" not in undone.json()["workout"]
+    draft = (await client.get(f"{WORKOUTS}/draft")).json()["workout"]
+    assert draft["distinct_exercise_count"] == 1 and len(draft["exercises"]) == 1
+    set_id = draft["exercises"][0]["sets"][0]["id"]
+    correction = f"{path}/{set_id}"
+    change = {**set_values(9), "expected": set_values(8)}
+    assert (await write(client, auth, "PATCH", correction, change)).status_code == 204
+    assert (await write(client, auth, "PATCH", correction, change)).status_code == 409
+    async with session_factory() as session:
+        status = await session.scalar(text(
+            "SELECT status FROM workout_log_clarification WHERE workout_id = :workout_id"
+        ), {"workout_id": UUID(workout["id"])})
+        assert status == "cancelled"
+    reviewed = await review_body(client)
+    logged = await telegram_event(client, subject, "log", "row")
+    assert logged.status_code == 200, logged.text
+    assert len(logged.json()["added_exercises"]) == 1
+    assert (await write(client, auth, "POST", finish, reviewed)).status_code == 409
+    reviewed = await review_body(client)
+    key = str(uuid4())
+    completed = await write(client, auth, "POST", finish, reviewed, key=key)
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["distinct_exercise_count"] == 2
+    assert (await write(client, auth, "POST", finish, reviewed, key=key)).json() == completed.json()
+    assert (await write(client, auth, "POST", path, {"exercise_id": bench, **set_values(8)})).status_code == 409
+    assert (await write(client, auth, "PATCH", correction, change)).status_code == 409
+    history = (await client.get(WORKOUTS)).json()["items"]
+    assert len(history) == 1 and history[0]["program_workout"] is None
+    assert history[0]["exercises"][0]["sets"][0]["id"] == set_id
+    stats = (await client.get("/api/me/statistics/overview")).json()["current"]
+    assert (stats["workout_count"], stats["set_count"], stats["repetition_count"]) == (1, 2, 19)
+
+    # Start on web, log on both clients and complete on Telegram.
+    second = await write(client, auth, "POST", WORKOUTS, {})
+    assert second.status_code == 201
+    second_path = f"{WORKOUTS}/{second.json()['id']}/sets"
+    for reps in (8, 7):
+        assert (await write(client, auth, "POST", second_path, {"exercise_id": bench, **set_values(reps)})).status_code == 204
+    assert (await telegram_event(client, subject, "log", "row")).status_code == 200
+    finished = await telegram_event(client, subject, "complete")
+    assert finished.status_code == 200, finished.text
+    assert "distinct_exercise_count" not in finished.json()["workout"]
+    assert len(finished.json()["workout"]["exercises"]) == 3
+    history = (await client.get(WORKOUTS)).json()["items"]
+    assert next(item for item in history if item["id"] == second.json()["id"])["distinct_exercise_count"] == 2

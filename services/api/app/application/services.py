@@ -149,6 +149,12 @@ class AddExerciseToWorkout:
 
             reference = command.exercise
             program_item_id = None
+            if command.require_free_workout and workout.program_workout is not None:
+                raise InvalidWorkoutStateError("Free exercises cannot be added to a planned workout")
+            if command.require_preferred_load_unit and any(
+                item.load_unit not in (None, user.preferred_load_unit) for item in command.sets
+            ):
+                raise InvalidWorkoutStateError("Use your account's preferred weight unit")
             if isinstance(reference, PlannedExerciseReference):
                 if any(
                     item.load_unit not in (None, user.preferred_load_unit)

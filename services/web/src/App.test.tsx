@@ -8,7 +8,7 @@ import {setupServer} from "msw/node";
 import {App} from "./App";
 import {setCsrf} from "./api";
 
-const server = setupServer();
+const server = setupServer(http.get("/api/me/workouts/draft", () => HttpResponse.json(null)));
 beforeAll(() => server.listen({onUnhandledRequest: "error"}));
 afterEach(() => {cleanup(); server.resetHandlers(); setCsrf(null)});
 afterAll(() => server.close());

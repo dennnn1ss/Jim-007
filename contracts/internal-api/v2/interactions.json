@@ -3,6 +3,31 @@
   "fixtures": {},
   "interactions": [
     {
+      "id": "workout-free-completed",
+      "operation": "workout_event",
+      "arguments": {"telegram_user_id": 12345, "update_id": 103, "action": "complete", "text": null},
+      "request": {"path": "/internal/workout-events", "body": {"provider": "telegram", "provider_subject": "12345", "action": "complete", "text": null}, "idempotency_key": "telegram:update:103"},
+      "status": 200,
+      "response": {
+        "kind": "completed",
+        "workout": {
+          "id": "00000000-0000-0000-0000-000000000001", "user_id": "00000000-0000-0000-0000-000000000002",
+          "performed_on": "2026-08-04", "status": "completed", "notes": null,
+          "created_at": "2026-08-04T10:00:00Z", "completed_at": "2026-08-04T11:00:00Z",
+          "program_workout": null,
+          "exercises": [
+            {"id": "00000000-0000-0000-0000-000000000003", "position": 1, "notes": null,
+             "exercise": {"id": "00000000-0000-0000-0000-000000000005", "name": "Bench Press", "normalized_name": "bench press"},
+             "sets": [{"id": "00000000-0000-0000-0000-000000000006", "set_number": 1, "repetitions": 8, "load": null, "notes": null}]},
+            {"id": "00000000-0000-0000-0000-000000000004", "position": 2, "notes": null,
+             "exercise": {"id": "00000000-0000-0000-0000-000000000005", "name": "Bench Press", "normalized_name": "bench press"},
+             "sets": [{"id": "00000000-0000-0000-0000-000000000007", "set_number": 1, "repetitions": 7, "load": null, "notes": null}]}
+          ]
+        }
+      },
+      "expected_kind": "completed"
+    },
+    {
       "id": "telegram-resolve-linked",
       "operation": "telegram_resolve",
       "arguments": {"telegram_user_id": 12345, "username": "jim", "display_name": "Jim"},

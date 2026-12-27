@@ -1,4 +1,4 @@
-"""Session-authenticated endpoints for logging a planned workout."""
+"""Session-authenticated endpoints for logging planned and free workouts."""
 
 from typing import Annotated
 from uuid import UUID
@@ -10,6 +10,7 @@ from app.api.idempotency import IdempotencyKey, hash_canonical_json, request_has
 from app.api.web_security import WebAuth, WebAuthCsrf, require_safe_public_mutation
 from app.api.web_workout_schemas import (
     WebSetAppendRequest,
+    WebFreeSetAppendRequest,
     WebSetCorrectionRequest,
     WebWorkoutCompleteRequest,
     WebWorkoutDraftResponse,
@@ -24,6 +25,7 @@ from app.application.commands import (
     CompleteWorkoutCommand,
     CorrectWorkoutSetCommand,
     CreateWorkoutCommand,
+    ExistingExerciseReference,
     PerformedSetInput,
     PlannedExerciseReference,
 )
@@ -86,9 +88,15 @@ async def append_my_set(
             workout_id=workout_id,
             idempotency_key=key,
             request_hash=request_hash("web_append_set", {"workout_id": workout_id}, request),
-            exercise=PlannedExerciseReference(
-                kind="planned", program_workout_item_id=request.program_workout_item_id
+            exercise=(
+                ExistingExerciseReference(kind="existing", exercise_id=request.exercise_id)
+                if isinstance(request, WebFreeSetAppendRequest) else
+                PlannedExerciseReference(
+                    kind="planned", program_workout_item_id=request.program_workout_item_id
+                )
             ),
+            require_free_workout=isinstance(request, WebFreeSetAppendRequest),
+            require_preferred_load_unit=True,
             sets=(PerformedSetInput(
                 repetitions=request.repetitions,
                 load_value=request.load_value,

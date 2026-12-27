@@ -89,7 +89,9 @@ async def test_backend_client_honors_contract(interaction: dict[str, Any]) -> No
     else:
         assert result.kind == expected_kind
 
-    if interaction["id"] == "workout-logged":
+    if interaction["id"] == "workout-free-completed":
+        assert (result.total_exercises, result.total_sets) == (1, 2)
+    elif interaction["id"] == "workout-logged":
         assert result.exercises[0].name == "Bench Press"
         assert result.exercises[0].notes == "Pausa al petto"
         assert str(result.exercises[0].sets[0].load_value) == "80.000"
@@ -141,3 +143,45 @@ async def test_backend_client_rejects_unknown_discriminator() -> None:
     finally:
         await client.close()
     assert isinstance(captured.value.__cause__, ValidationError)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["complete", "undo"])
+@pytest.mark.parametrize("mode,expected,sets", [
+    ("free", 1, 2), ("same-name-distinct-ids", 2, 3),
+    ("missing-id", 2, 2), ("planned", 2, 2),
+])
+async def test_workout_totals_preserve_occurrences_and_legacy_fallback(
+    action, mode, expected, sets,
+):
+    interaction = _manifest()["interactions"][0]
+    response = interaction["response"]
+    response["kind"] = "completed" if action == "complete" else "undone"
+    workout = response["workout"]
+    if mode == "same-name-distinct-ids":
+        occurrence = copy.deepcopy(workout["exercises"][-1])
+        occurrence["exercise"]["id"] = "00000000-0000-0000-0000-000000000009"
+        workout["exercises"].append(occurrence)
+    if mode == "missing-id":
+        workout["exercises"][0]["exercise"].pop("id")
+    if mode == "planned":
+        workout["program_workout"] = {
+            "id": "00000000-0000-0000-0000-000000000008", "day_number": 1,
+            "alias": "push", "items": [],
+        }
+    if action == "undo":
+        response["removed_exercises"] = [workout["exercises"][-1]]
+    client = BackendClient(
+        base_url="http://contract", internal_api_token="secret",
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=response)),
+    )
+    try:
+        result = await client.process_workout_event(
+            telegram_user_id=12345, update_id=1, action=action, text=None,
+        )
+    finally:
+        await client.close()
+    assert (result.total_exercises, result.total_sets) == (expected, sets)
+    if action == "undo":
+        assert len(result.removed_exercises) == 1
+        assert result.removed_exercises[0].sets[0].repetitions == 7

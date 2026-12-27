@@ -44,6 +44,7 @@ class _PerformedSetResponse(BaseModel):
 
 
 class _ExerciseResponse(BaseModel):
+    id: UUID | None = None
     name: str
 
 
@@ -391,13 +392,17 @@ class BackendClient:
             _exercise_summary(item) for item in parsed.removed_exercises
         )
         workout_exercises = parsed.workout.exercises if parsed.workout is not None else ()
+        total_exercises = len(workout_exercises)
+        if parsed.workout is not None and parsed.workout.program_workout is None:
+            if all(item.exercise.id is not None for item in workout_exercises):
+                total_exercises = len({item.exercise.id for item in workout_exercises})
         return WorkoutEventResult(
             kind=parsed.kind,
             replayed=parsed.replayed,
             performed_on=parsed.workout.performed_on if parsed.workout is not None else None,
             exercises=added,
             removed_exercises=removed,
-            total_exercises=len(workout_exercises),
+            total_exercises=total_exercises,
             total_sets=sum(len(item.sets) for item in workout_exercises),
             clarification_message=parsed.clarification_message,
             program_workout=(

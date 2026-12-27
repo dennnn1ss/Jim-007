@@ -10,7 +10,10 @@ import {
   StatisticsPeriod, VolumeMetric, WebWorkout, WorkoutExercise,
 } from "./api";
 import {formatDate} from "./date";
-import {activeWorkoutPath, groupWorkoutExercises, numberOccurrenceSets, programVersionPath} from "./workoutView";
+import {groupWorkoutExercises, numberOccurrenceSets, programVersionPath} from "./workoutView";
+import {ExerciseCreateError, ExerciseNameField} from "./ExerciseCatalog";
+import {useCreateExercise, useExerciseCatalog} from "./catalogQueries";
+import {WorkoutEntryAction} from "./WorkoutEntry";
 
 const shortDateFormat = new Intl.DateTimeFormat("en-GB", {day: "numeric", month: "short"});
 const periods: Array<[StatisticsPeriod, string]> = [["4w", "4 weeks"], ["12w", "12 weeks"], ["1y", "1 year"], ["all", "All"]];
@@ -40,6 +43,9 @@ export function WorkoutCard({workout,defaultOpen=false}: {workout:WebWorkout;def
   const program = workout.program_workout;
   const exercises = groupWorkoutExercises(workout).flatMap(group => {
     const first = group.occurrences[0];
+    if (!program && first) {
+      return [{occurrence: {...first, sets: group.sets}, source: [...group.occurrences].sort((a, b) => a.position - b.position)}];
+    }
     if (group.item && first) {
       return [{occurrence: {...first, sets: group.sets}, source: group.occurrences}];
     }
@@ -53,7 +59,7 @@ export function WorkoutCard({workout,defaultOpen=false}: {workout:WebWorkout;def
             <p className="eyebrow">{formatDate(workout.performed_on)}</p>
             <h2 className="mt-2 text-2xl font-bold">{program?.alias || "Workout"}</h2>
           </div>
-          <span className="rounded-full bg-cream px-3 py-1 text-sm font-bold">{exercises.length} exercise{exercises.length === 1 ? "" : "s"}</span>
+          <span className="rounded-full bg-cream px-3 py-1 text-sm font-bold">{!program ? workout.distinct_exercise_count ?? exercises.length : exercises.length} exercise{(!program ? workout.distinct_exercise_count ?? exercises.length : exercises.length) === 1 ? "" : "s"}</span>
         </div>
         {workout.notes && <p className="mt-3 text-sm text-moss">{workout.notes}</p>}
         <p className="mt-4 text-sm text-moss">{exercises.map(({occurrence}) => occurrence.exercise.name).join(" · ")}</p>
@@ -68,8 +74,13 @@ export function WorkoutCard({workout,defaultOpen=false}: {workout:WebWorkout;def
                 <NavLink className="text-lg font-bold underline decoration-lime decoration-4 underline-offset-4" to={`/exercises/${occurrence.exercise.id}`}>{occurrence.exercise.name}</NavLink>
                 <span className="text-sm text-moss">{occurrence.sets.length} set{occurrence.sets.length === 1 ? "" : "s"}</span>
               </div>
-              {source.map(item => item.notes && <p key={item.id} className="mt-2 text-sm text-moss">{item.notes}</p>)}
-              <Sets occurrence={occurrence} />
+              {!program ? numberOccurrenceSets(source).map(item => <div key={item.id}>
+                {item.notes && <p className="mt-2 text-sm text-moss">{item.notes}</p>}
+                <Sets occurrence={item} />
+              </div>) : <>
+                {source.map(item => item.notes && <p key={item.id} className="mt-2 text-sm text-moss">{item.notes}</p>)}
+                <Sets occurrence={occurrence} />
+              </>}
             </section>
           ))}
         </div>
@@ -96,7 +107,7 @@ export function DashboardPage() {
   const [period,setPeriod]=useState<StatisticsPeriod>("4w");
   const stats=useQuery({queryKey:["statistics","overview",period],queryFn:()=>historyApi.overviewStatistics(period)});
   const recent=useQuery({queryKey:["workouts","recent",3],queryFn:()=>historyApi.workouts(3)});
-  return <section className="mx-auto max-w-6xl px-6 py-10"><div className="flex flex-wrap items-end justify-between gap-5"><PageHeader eyebrow="Overview" title="Dashboard" description="Your training activity, consistency, and progress at a glance."/><PeriodSelector value={period} onChange={setPeriod}/></div><div className="mt-10">{stats.isLoading?<LoadingCards/>:stats.error?<QueryError error={stats.error} retry={()=>void stats.refetch()}/>:stats.data&&<DashboardStatistics data={stats.data}/>}</div><div className="mt-12"><div className="mb-5 flex items-end justify-between"><div><p className="eyebrow">Recent activity</p><h2 className="mt-1 text-2xl font-bold">Latest workouts</h2></div><NavLink className="text-sm font-bold underline" to="/workouts">View all workouts</NavLink></div>{recent.isLoading?<LoadingCards/>:recent.error?<QueryError error={recent.error} retry={()=>void recent.refetch()}/>:recent.data?.items.length===0?<div className="card text-center"><h2 className="text-2xl font-bold">No completed workouts yet</h2><p className="mt-2 text-moss">Completed workouts will appear here.</p></div>:<div className="grid gap-5">{recent.data?.items.map((workout,index)=><WorkoutCard key={workout.id} workout={workout} defaultOpen={index===0}/>)}</div>}</div></section>;
+  return <section className="mx-auto max-w-6xl px-6 py-10"><div className="flex flex-wrap items-end justify-between gap-5"><PageHeader eyebrow="Overview" title="Dashboard" description="Your training activity, consistency, and progress at a glance."/><div className="flex flex-wrap items-end gap-3"><PeriodSelector value={period} onChange={setPeriod}/><WorkoutEntryAction/></div></div><div className="mt-10">{stats.isLoading?<LoadingCards/>:stats.error?<QueryError error={stats.error} retry={()=>void stats.refetch()}/>:stats.data&&<DashboardStatistics data={stats.data}/>}</div><div className="mt-12"><div className="mb-5 flex items-end justify-between"><div><p className="eyebrow">Recent activity</p><h2 className="mt-1 text-2xl font-bold">Latest workouts</h2></div><NavLink className="text-sm font-bold underline" to="/workouts">View all workouts</NavLink></div>{recent.isLoading?<LoadingCards/>:recent.error?<QueryError error={recent.error} retry={()=>void recent.refetch()}/>:recent.data?.items.length===0?<div className="card text-center"><h2 className="text-2xl font-bold">No completed workouts yet</h2><p className="mt-2 text-moss">Completed workouts will appear here.</p></div>:<div className="grid gap-5">{recent.data?.items.map((workout,index)=><WorkoutCard key={workout.id} workout={workout} defaultOpen={index===0}/>)}</div>}</div></section>;
 }
 
 export function WorkoutsPage() {
@@ -108,7 +119,7 @@ export function WorkoutsPage() {
     <section className="mx-auto max-w-4xl px-6 py-10">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <PageHeader eyebrow="Training log" title="Workouts" description="Browse every completed workout and expand it to inspect exercises and sets." />
-        <Link className="button-secondary" to={activeWorkoutPath}>Active workout</Link>
+        <WorkoutEntryAction />
       </div>
       {completed && <p role="status" className="mt-6 rounded-xl bg-lime/25 px-4 py-2 text-sm font-bold">Workout completed.</p>}
       <div className="mt-10">
@@ -126,14 +137,39 @@ export function WorkoutsPage() {
 }
 
 export function ExercisesPage() {
-  const queryClient=useQueryClient();const [search,setSearch]=useState("");const [formOpen,setFormOpen]=useState(false);const [name,setName]=useState("");const [notice,setNotice]=useState("");
-  const query=useQuery({queryKey:["exercises"],queryFn:historyApi.exercises});
-  const creation=useMutation({mutationFn:()=>historyApi.createExercise(name),onSuccess:result=>{queryClient.setQueryData<ExerciseCatalog>(["exercises"],current=>{const items=[...(current?.items??[]).filter(item=>item.id!==result.exercise.id),result.exercise];items.sort((left,right)=>left.name.localeCompare(right.name,"en",{sensitivity:"base"}));return {items}});setName("");setSearch("");setFormOpen(false);setNotice(result.created?"Exercise added to your library.":"That exercise is already in your library.")}});
+  const [search,setSearch]=useState("");
+  const [formOpen,setFormOpen]=useState(false);
+  const [name,setName]=useState("");
+  const [notice,setNotice]=useState("");
+  const query=useExerciseCatalog();
+  const creation=useCreateExercise(result=>{
+    setName("");setSearch("");setFormOpen(false);
+    setNotice(result.created?"Exercise added to your library.":"That exercise is already in your library.");
+  });
   const openForm=()=>{creation.reset();setNotice("");setFormOpen(true)};
   const cancelForm=()=>{creation.reset();setName("");setFormOpen(false)};
-  const submit=(event:FormEvent)=>{event.preventDefault();if(name.trim()&&!creation.isPending)creation.mutate()};
+  const submit=(event:FormEvent)=>{event.preventDefault();if(name.trim()&&!creation.isPending)creation.mutate(name)};
   const items=useMemo(()=>{const term=search.trim().toLocaleLowerCase();return (query.data?.items??[]).filter(item=>item.name.toLocaleLowerCase().includes(term))},[query.data,search]);
-  return <section className="mx-auto max-w-5xl px-6 py-10"><div className="flex flex-wrap items-end justify-between gap-5"><PageHeader eyebrow="Exercise library" title="Exercises" description="Find an exercise and review its complete training history."/>{!formOpen&&<button className="button" type="button" onClick={openForm}>Add exercise</button>}</div>{formOpen&&<form className="card mt-8" onSubmit={submit}><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="eyebrow">New exercise</p><h2 className="mt-1 text-2xl font-bold">Add to your library</h2></div><button className="text-sm font-bold underline" type="button" disabled={creation.isPending} onClick={cancelForm}>Cancel</button></div><label className="label mt-5" htmlFor="exercise-name">Exercise name</label><input id="exercise-name" aria-describedby="exercise-name-help" autoFocus required maxLength={255} placeholder="e.g. Bench Press" value={name} onChange={event=>setName(event.target.value)}/><span id="exercise-name-help" className="mt-1 block text-xs text-moss">Use a clear, recognisable name.</span>{creation.error&&<p role="alert" className="mt-4 rounded-xl bg-red-50 p-3 text-sm text-red-800">{creation.error instanceof ApiError?creation.error.message:"We could not add this exercise. Please try again."}</p>}<button className="button mt-5" disabled={!name.trim()||creation.isPending}>{creation.isPending?"Saving…":"Save exercise"}</button></form>}{notice&&<p role="status" className="mt-8 rounded-2xl bg-lime/30 p-4 font-bold">{notice}</p>}<div className="mt-8"><label className="block"><span className="label">Search exercises</span><input type="search" placeholder="e.g. Bench Press" value={search} onChange={event=>setSearch(event.target.value)}/></label></div><div className="mt-8">{query.isLoading?<LoadingCards/>:query.error?<QueryError error={query.error} retry={()=>void query.refetch()}/>:query.data?.items.length===0?<div className="card text-center"><h2 className="text-2xl font-bold">No exercises yet</h2><p className="mt-2 text-moss">Add an exercise here or include one in your training log.</p></div>:items.length===0?<p className="card text-center text-moss">No exercises match “{search}”.</p>:<div className="grid gap-3 sm:grid-cols-2">{items.map(item=><NavLink key={item.id} to={`/exercises/${item.id}`} className="card group flex items-center justify-between"><span className="font-bold group-hover:underline">{item.name}</span><span aria-hidden="true">→</span></NavLink>)}</div>}</div></section>;
+  return <section className="mx-auto max-w-5xl px-6 py-10">
+    <div className="flex flex-wrap items-end justify-between gap-5">
+      <PageHeader eyebrow="Exercise library" title="Exercises" description="Find an exercise and review its complete training history."/>
+      {!formOpen&&<button className="button" type="button" onClick={openForm}>Add exercise</button>}
+    </div>
+    {formOpen&&<form className="card mt-8" onSubmit={submit}>
+      <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="eyebrow">New exercise</p><h2 className="mt-1 text-2xl font-bold">Add to your library</h2></div>
+        <button className="text-sm font-bold underline" type="button" disabled={creation.isPending} onClick={cancelForm}>Cancel</button></div>
+      <div className="mt-5"><ExerciseNameField name={name} onChange={setName} autoFocus/></div>
+      <ExerciseCreateError error={creation.error}/>
+      <button className="button mt-5" disabled={!name.trim()||creation.isPending}>{creation.isPending?"Saving…":"Save exercise"}</button>
+    </form>}
+    {notice&&<p role="status" className="mt-8 rounded-2xl bg-lime/30 p-4 font-bold">{notice}</p>}
+    <div className="mt-8"><label className="block"><span className="label">Search exercises</span><input type="search" placeholder="e.g. Bench Press" value={search} onChange={event=>setSearch(event.target.value)}/></label></div>
+    <div className="mt-8">{query.isLoading?<LoadingCards/>:query.error?<QueryError error={query.error} retry={()=>void query.refetch()}/>:query.data?.items.length===0?
+      <div className="card text-center"><h2 className="text-2xl font-bold">No exercises yet</h2><p className="mt-2 text-moss">Add an exercise here or include one in your training log.</p></div>:
+      items.length===0?<p className="card text-center text-moss">No exercises match "{search}".</p>:
+      <div className="grid gap-3 sm:grid-cols-2">{items.map(item=><NavLink key={item.id} to={`/exercises/${item.id}`} className="card group flex items-center justify-between"><span className="font-bold group-hover:underline">{item.name}</span><span aria-hidden="true">→</span></NavLink>)}</div>}
+    </div>
+  </section>;
 }
 
 function ExerciseProgress({data}: {data:ExerciseStatistics}) {

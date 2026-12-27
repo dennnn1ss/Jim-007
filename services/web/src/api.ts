@@ -16,6 +16,7 @@ export type ProgramWrite = {day_number: number; alias: string; notes: string | n
 export type Workout = {id: string; user_id: string; performed_on: string; status: "draft" | "completed"; notes: string | null; created_at: string; completed_at: string | null; program_workout: ProgramWorkout | null; exercises: WorkoutExercise[]};
 export type WebWorkoutExercise = WorkoutExercise & {program_workout_item_id: string | null};
 export type WebWorkout = Omit<Workout, "program_workout" | "exercises"> & {
+  distinct_exercise_count?: number;
   program_workout: (ProgramWorkout & {series_id: string; version: number; items: ProgramItem[]}) | null;
   exercises: WebWorkoutExercise[];
 };
@@ -27,6 +28,7 @@ export type WorkoutDraft = {
   review_token: string;
 };
 export type SetValues = {repetitions: number; load_value: string | null; load_unit: Load["unit"] | null};
+export type WorkoutSetReference = {kind: "plan"; itemId: string} | {kind: "exercise"; exerciseId: string};
 export type ExerciseCatalog = {items: Exercise[]};
 export type ExerciseHistoryItem = {workout_id: string; performed_on: string; workout_notes: string | null; occurrences: WorkoutExercise[]};
 export type ExerciseHistoryPage = {exercise: Exercise; items: ExerciseHistoryItem[]; next_cursor: string | null};
@@ -120,9 +122,13 @@ export const workoutDraftKey = ["workout-draft"] as const;
 
 export const workoutApi = {
   draft: () => api<WorkoutDraft | null>(`${workoutPath}/draft`),
-  start: (programId: string, key: string) => workoutMutation<WebWorkout>("", "POST", key, {program_workout_id: programId}),
-  saveSet: (workoutId: string, itemId: string, values: SetValues, key: string) =>
-    workoutMutation<void>(`/${workoutId}/sets`, "POST", key, {program_workout_item_id: itemId, ...values}),
+  start: (programId: string | null, key: string) => workoutMutation<WebWorkout>("", "POST", key, programId ? {program_workout_id: programId} : {}),
+  saveSet: (workoutId: string, reference: string | WorkoutSetReference, values: SetValues, key: string) => {
+    const ref = typeof reference === "string" ? {kind: "plan" as const, itemId: reference} : reference;
+    return workoutMutation<void>(`/${workoutId}/sets`, "POST", key, {
+      ...(ref.kind === "plan" ? {program_workout_item_id: ref.itemId} : {exercise_id: ref.exerciseId}), ...values,
+    });
+  },
   correctSet: (workoutId: string, setId: string, values: SetValues, expected: SetValues, key: string) =>
     workoutMutation<void>(`/${workoutId}/sets/${setId}`, "PATCH", key, {...values, expected}),
   complete: (workoutId: string, reviewToken: string, key: string) =>

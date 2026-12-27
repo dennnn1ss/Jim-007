@@ -21,7 +21,7 @@ from app.domain.models import Load, LoadUnit, ProgramWorkoutItem, Workout, Worko
 
 
 class WebWorkoutStartRequest(ApiModel):
-    program_workout_id: UUID
+    program_workout_id: UUID | None = None
 
 
 class WebWorkoutCompleteRequest(ApiModel):
@@ -47,8 +47,15 @@ class WebSetValues(ApiModel):
         return WorkoutSetValues(repetitions=self.repetitions, load=load)
 
 
-class WebSetAppendRequest(WebSetValues):
+class WebPlannedSetAppendRequest(WebSetValues):
     program_workout_item_id: UUID
+
+
+class WebFreeSetAppendRequest(WebSetValues):
+    exercise_id: UUID
+
+
+WebSetAppendRequest = WebPlannedSetAppendRequest | WebFreeSetAppendRequest
 
 
 class WebSetCorrectionRequest(WebSetValues):
@@ -67,6 +74,7 @@ class WebWorkoutExerciseResponse(WorkoutExerciseResponse):
 class WebWorkoutResponse(WorkoutResponse):
     program_workout: WebWorkoutProgramResponse | None = None
     exercises: tuple[WebWorkoutExerciseResponse, ...]
+    distinct_exercise_count: int = Field(ge=0)
 
 
 class WebWorkoutHistoryPageResponse(ApiModel):
@@ -105,6 +113,7 @@ def web_workout_response(value: Workout) -> WebWorkoutResponse:
     items = plan.items if plan is not None else ()
     return WebWorkoutResponse(
         **workout.model_dump(exclude={"program_workout", "exercises"}),
+        distinct_exercise_count=len({item.exercise.id for item in value.exercises}),
         program_workout=(
             WebWorkoutProgramResponse(
                 **summary.model_dump(), series_id=plan.series_id, version=plan.version

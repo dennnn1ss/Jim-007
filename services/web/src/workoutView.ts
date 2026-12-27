@@ -1,9 +1,10 @@
-import type {Load, PerformedSet, ProgramItem, WebWorkout, WebWorkoutExercise, WorkoutExercise} from "./api";
+import type {Exercise, Load, PerformedSet, ProgramItem, WebWorkout, WebWorkoutExercise, WorkoutExercise} from "./api";
 
 export type WorkoutExerciseGroup = {
   id: string;
   name: string;
   item: ProgramItem | null;
+  exercise: Exercise | null;
   occurrences: WebWorkoutExercise[];
   sets: PerformedSet[];
 };
@@ -26,7 +27,7 @@ export function programVersionPath(program: NonNullable<WebWorkout["program_work
 export function groupWorkoutExercises(workout: WebWorkout) {
   const groups = new Map<string, WorkoutExerciseGroup>();
   for (const item of workout.program_workout?.items ?? []) {
-    groups.set(item.id, {id: item.id, name: item.exercise_name, item, occurrences: [], sets: []});
+    groups.set(item.id, {id: item.id, name: item.exercise_name, item, exercise: null, occurrences: [], sets: []});
   }
 
   for (const occurrence of workout.exercises) {
@@ -36,6 +37,7 @@ export function groupWorkoutExercises(workout: WebWorkout) {
       id: key,
       name: occurrence.exercise.name,
       item: null,
+      exercise: occurrence.exercise,
       occurrences: [],
       sets: [],
     };
@@ -44,6 +46,10 @@ export function groupWorkoutExercises(workout: WebWorkout) {
     groups.set(group.id, group);
   }
   return [...groups.values()];
+}
+
+export function freeExerciseGroup(exercise: Exercise): WorkoutExerciseGroup {
+  return {id: `exercise:${exercise.id}`, name: exercise.name, item: null, exercise, occurrences: [], sets: []};
 }
 
 export function numberOccurrenceSets<T extends WorkoutExercise>(occurrences: T[]) {
