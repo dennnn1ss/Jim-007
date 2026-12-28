@@ -33,6 +33,7 @@ The LLM is deliberately kept outside the database boundary: it interprets text i
 - Training dashboard and per-exercise progress statistics
 - Versioned training programs with a structured web editor, archive, and restore
 - Live workout logging from a web training program, with previous-set suggestions, a stopwatch, and a completion review
+- Free workout logging on the web for today or an earlier date
 - Web registration, email verification, and secure Telegram account linking
 - Searchable exercise directory and recent activity dashboard
 - Manual creation and renaming of personal exercises from the web directory
@@ -174,7 +175,7 @@ More detail is available in the [architecture](docs/architecture.md), [database 
 
 ## Roadmap
 
-- Free-form and backdated web workouts and editing completed workouts
+- Editing completed workouts
 - RPE, RIR, duration, and distance metrics
 - Conversational corrections with an audit trail
 - Canonical exercise aliases and smarter matching

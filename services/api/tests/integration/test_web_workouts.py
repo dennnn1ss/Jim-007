@@ -9,6 +9,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
 from app.api.dependencies import get_uow_factory, get_workout_text_interpreter
+from app.api.idempotency import request_hash
 from app.api.web_security import SESSION_COOKIE
 from app.application.commands import (
     InterpretedExercise, InterpretationStatus, PerformedSetInput, WorkoutLogInterpretation,
@@ -144,6 +145,11 @@ async def test_live_workout_pins_plan_and_records_only_saved_sets(
 
     start_key = str(uuid4())
     workout = await start(client, auth, new_plan, key=start_key)
+    async with session_factory() as session:
+        stored_hash = await session.scalar(text(
+            "SELECT request_hash FROM processed_command WHERE resource_id = :workout_id"
+        ), {"workout_id": UUID(workout["id"])})
+    assert stored_hash == request_hash("web_start_workout", {}, {"program_workout_id": new_plan["id"]})
     complete_path = f"{WORKOUTS}/{workout['id']}/complete"
     assert (await write(client, auth, "POST", complete_path, await review_body(client))).status_code == 409
     first, duplicate, skipped = new_plan["items"]
@@ -398,7 +404,12 @@ async def test_free_start_append_validation_and_original_hashes(
     workout = started.json()
     assert workout["performed_on"] == datetime.now(ZoneInfo("Pacific/Kiritimati")).date().isoformat()
     assert workout["program_workout"] is None and workout["exercises"] == []
-    replay = await write(client, auth, "POST", WORKOUTS, {"program_workout_id": None}, key=start_key)
+    async with session_factory() as session:
+        stored_hash = await session.scalar(text(
+            "SELECT request_hash FROM processed_command WHERE resource_id = :workout_id"
+        ), {"workout_id": UUID(workout["id"])})
+    assert stored_hash == request_hash("web_start_workout", {}, {"program_workout_id": None})
+    replay = await write(client, auth, "POST", WORKOUTS, {"program_workout_id": None, "performed_on": None}, key=start_key)
     assert replay.status_code == 200 and replay.json()["id"] == workout["id"]
     blocked = await telegram_event(client, subject, "open")
     assert blocked.status_code == 409 and blocked.json()["detail"]["workout_id"] == workout["id"]
@@ -448,6 +459,59 @@ async def test_free_start_append_validation_and_original_hashes(
     item = program["items"][0]
     assert (await save_set(client, auth, planned, item, set_values(8), key=planned_key)).status_code == 204
     assert (await save_set(client, auth, planned, item, set_values(8), key=planned_key)).status_code == 204
+
+
+async def test_backdated_free_workout_keeps_date_through_history_and_statistics(
+    workout_client, session_factory, user_id,
+):
+    client = workout_client
+    account_zone = "Pacific/Kiritimati"
+    async with session_factory.begin() as session:
+        user = await session.get(AppUser, user_id)
+        user.timezone = account_zone
+    auth = await sign_in(client, session_factory, user_id)
+    assert (await client.get("/api/auth/session")).json()["timezone"] == account_zone
+    bench = await exercise(client, auth, "Bench Press")
+    program = await plan(client, auth, "Push", [bench])
+    today = datetime.now(ZoneInfo(account_zone)).date()
+    performed_on = (today - timedelta(days=2)).isoformat()
+    body = {"performed_on": performed_on}
+
+    for invalid_body in (
+        {"performed_on": "2026-02-30"},
+        {"performed_on": "2026-02-01T00:00:00"},
+        {"performed_on": 0},
+        {"program_workout_id": program["id"], **body},
+    ):
+        assert (await write(client, auth, "POST", WORKOUTS, invalid_body)).status_code == 422
+    key = str(uuid4())
+    future = await write(client, auth, "POST", WORKOUTS, {
+        "performed_on": (today + timedelta(days=2)).isoformat(),
+    }, key=key)
+    assert future.status_code == 422 and "future" in future.json()["detail"]["message"]
+    assert (await client.get(f"{WORKOUTS}/draft")).json() is None
+
+    response = await write(client, auth, "POST", WORKOUTS, body, key=key)
+    assert response.status_code == 201, response.text
+    workout = response.json()
+    assert workout["performed_on"] == performed_on and workout["program_workout"] is None
+    replay = await write(client, auth, "POST", WORKOUTS, body, key=key)
+    assert replay.status_code == 200 and replay.json()["id"] == workout["id"]
+    assert (await write(client, auth, "POST", WORKOUTS, {
+        "performed_on": today.isoformat(),
+    }, key=key)).status_code == 409
+
+    draft = (await client.get(f"{WORKOUTS}/draft")).json()
+    assert draft["workout"]["performed_on"] == performed_on
+    path = f"{WORKOUTS}/{workout['id']}"
+    saved = await write(client, auth, "POST", f"{path}/sets", {"exercise_id": bench, **set_values(8)})
+    assert saved.status_code == 204
+    completed = await write(client, auth, "POST", f"{path}/complete", await review_body(client))
+    assert completed.status_code == 200 and completed.json()["performed_on"] == performed_on
+    history = (await client.get(WORKOUTS)).json()["items"]
+    assert [(item["id"], item["performed_on"]) for item in history] == [(workout["id"], performed_on)]
+    stats = (await client.get(f"/api/me/exercises/{bench}/statistics")).json()
+    assert [(item["performed_on"], item["set_count"]) for item in stats["series"]] == [(performed_on, 1)]
 
 
 async def test_free_cross_client_undo_correction_review_and_statistics(

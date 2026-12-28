@@ -1,9 +1,11 @@
 """Browser-specific workout contracts and projections."""
 
+import re
+from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.api.schemas import (
     ApiModel,
@@ -22,6 +24,22 @@ from app.domain.models import Load, LoadUnit, ProgramWorkoutItem, Workout, Worko
 
 class WebWorkoutStartRequest(ApiModel):
     program_workout_id: UUID | None = None
+    performed_on: date | None = None
+
+    @field_validator("performed_on", mode="before")
+    @classmethod
+    def require_calendar_date(cls, value: object) -> object:
+        if value is None or type(value) is date:
+            return value
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            return value
+        raise ValueError("Workout date must use YYYY-MM-DD")
+
+    @model_validator(mode="after")
+    def date_requires_free_start(self) -> "WebWorkoutStartRequest":
+        if self.performed_on is not None and self.program_workout_id is not None:
+            raise ValueError("A workout date can only be chosen for a free workout")
+        return self
 
 
 class WebWorkoutCompleteRequest(ApiModel):

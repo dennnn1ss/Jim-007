@@ -1,4 +1,5 @@
-export type Session = {user_id: string; email: string; email_verified: boolean; csrf_token: string; telegram_linked: boolean};
+export type Session = {user_id: string; email: string; timezone: string; email_verified: boolean; csrf_token: string; telegram_linked: boolean};
+export const sessionKey = ["session"] as const;
 export type Connection = {linked: boolean; username: string | null; display_name: string | null};
 export type LinkRequest = {id: string; status: "pending_telegram" | "pending_web_confirmation" | "completed" | "expired" | "cancelled"; expires_at: string; deep_link?: string | null; candidate?: {username: string | null; display_name: string | null} | null};
 export type Load = {value: string; unit: "kg" | "lb"; kilograms: string};
@@ -122,7 +123,8 @@ export const workoutDraftKey = ["workout-draft"] as const;
 
 export const workoutApi = {
   draft: () => api<WorkoutDraft | null>(`${workoutPath}/draft`),
-  start: (programId: string | null, key: string) => workoutMutation<WebWorkout>("", "POST", key, programId ? {program_workout_id: programId} : {}),
+  start: (programId: string | null, key: string, performedOn?: string) =>
+    workoutMutation<WebWorkout>("", "POST", key, programId ? {program_workout_id: programId} : {performed_on: performedOn}),
   saveSet: (workoutId: string, reference: string | WorkoutSetReference, values: SetValues, key: string) => {
     const ref = typeof reference === "string" ? {kind: "plan" as const, itemId: reference} : reference;
     return workoutMutation<void>(`/${workoutId}/sets`, "POST", key, {

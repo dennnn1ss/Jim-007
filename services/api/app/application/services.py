@@ -94,10 +94,9 @@ class CreateWorkout:
                     raise InvalidWorkoutStateError("This program version is no longer active")
                 if notes is None:
                     notes = program.notes
-            performed_on = command.performed_on or datetime.now(
-                ZoneInfo(user.timezone)
-            ).date()
-            if performed_on > datetime.now(ZoneInfo(user.timezone)).date():
+            today = datetime.now(ZoneInfo(user.timezone)).date()
+            performed_on = command.performed_on or today
+            if performed_on > today:
                 raise InvalidWorkoutDateError("A workout cannot be dated in the future")
             workout = await uow.workouts.create(
                 workout_id=workout_id,

@@ -1,7 +1,7 @@
 import {FormEvent, ReactNode, useEffect, useState} from "react";
 import {Link, Navigate, Route, Routes, useNavigate} from "react-router-dom";
 import {useMutation, useQuery, useQueryClient} from "@tanstack/react-query";
-import {api, ApiError, Connection, LinkRequest, Session, setCsrf} from "./api";
+import {api, ApiError, Connection, LinkRequest, Session, sessionKey, setCsrf} from "./api";
 import {AppShell, DashboardPage, ExerciseHistoryPage, ExercisesPage, WorkoutsPage} from "./History";
 import {ProgramDetailPage, ProgramEditorPage, ProgramsPage} from "./Programs";
 import {ActiveWorkoutPage} from "./WorkoutLogger";
@@ -18,7 +18,7 @@ function EmailAction({kind}:{kind:"forgot"|"resend"}) {const [email,setEmail]=us
 
 function Account() {
   const queryClient=useQueryClient(); const navigate=useNavigate();
-  const session=useQuery({queryKey:["session"],queryFn:async()=>{const value=await api<Session>("/api/auth/session");setCsrf(value.csrf_token);return value},retry:false});
+  const session=useQuery({queryKey:sessionKey,queryFn:async()=>{const value=await api<Session>("/api/auth/session");setCsrf(value.csrf_token);return value},retry:false});
   const connection=useQuery({queryKey:["telegram-connection"],queryFn:()=>api<Connection>("/api/me/telegram-connection"),enabled:session.isSuccess});
   const [request,setRequest]=useState<LinkRequest|null>(null); const [password,setPassword]=useState("");
   const status=useQuery({queryKey:["link-request",request?.id],queryFn:()=>api<LinkRequest>(`/api/me/telegram-link-requests/${request!.id}`),enabled:!!request&&! ["completed","cancelled","expired"].includes(request.status),refetchInterval:query=>query.state.data?.status==="pending_web_confirmation"?false:2500});
@@ -43,7 +43,7 @@ function Account() {
 }
 
 function ProtectedApp() {
-  const session=useQuery({queryKey:["session"],queryFn:async()=>{const value=await api<Session>("/api/auth/session");setCsrf(value.csrf_token);return value},retry:false});
+  const session=useQuery({queryKey:sessionKey,queryFn:async()=>{const value=await api<Session>("/api/auth/session");setCsrf(value.csrf_token);return value},retry:false});
   if(session.isLoading)return <Shell><p className="p-10">Loading…</p></Shell>;
   if(session.error instanceof ApiError&&session.error.status===401)return <Navigate to="/login" replace/>;
   if(session.error)return <Shell><Message error={session.error}/></Shell>;

@@ -1,6 +1,6 @@
-import {afterAll, afterEach, beforeAll, describe, expect, it} from "vitest";
+import {afterAll, afterEach, beforeAll, describe, expect, it, vi} from "vitest";
 import {useState} from "react";
-import {cleanup, render, screen, waitFor} from "@testing-library/react";
+import {cleanup, fireEvent, render, screen, waitFor} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {MemoryRouter, Route, Routes} from "react-router-dom";
 import {QueryClient, QueryClientProvider} from "@tanstack/react-query";
@@ -10,11 +10,11 @@ import {ExercisePicker} from "./ExercisePicker";
 import {orderExercises} from "./exerciseOrder";
 import {StartWorkoutButton, WorkoutEntryAction} from "./WorkoutEntry";
 import {WorkoutCard} from "./History";
-import type {Exercise, ProgramVersion, WebWorkout} from "./api";
+import {sessionKey, type Exercise, type ProgramVersion, type WebWorkout} from "./api";
 
 const server = setupServer();
 beforeAll(() => server.listen({onUnhandledRequest: "error"}));
-afterEach(() => {cleanup(); server.resetHandlers(); sessionStorage.clear();});
+afterEach(() => {cleanup(); server.resetHandlers(); sessionStorage.clear(); vi.restoreAllMocks();});
 afterAll(() => server.close());
 
 const exercise = (id: string, name: string): Exercise => ({id, name, normalized_name: name.toLowerCase()});
@@ -35,6 +35,7 @@ const program: ProgramVersion = {id: "p", series_id: "series", version: 1, day_n
 
 function renderEntry(element: React.ReactNode) {
   const client = new QueryClient({defaultOptions: {queries: {retry: false}, mutations: {retry: false}}});
+  client.setQueryData(sessionKey, {timezone: "Pacific/Kiritimati"});
   return render(<QueryClientProvider client={client}><MemoryRouter><Routes>
     <Route path="/" element={element} />
     <Route path="/workouts/active" element={<h1>Active route</h1>} />
@@ -42,7 +43,8 @@ function renderEntry(element: React.ReactNode) {
 }
 
 describe("workout entry", () => {
-  it("checks availability before starting, then sends a free start and navigates", async () => {
+  it("checks availability, defaults to today in the account time zone and starts a free workout", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-01T10:30:00Z"));
     let body: unknown;
     server.use(
       http.get("/api/me/workouts/draft", () => HttpResponse.json(null)),
@@ -54,9 +56,47 @@ describe("workout entry", () => {
     );
     renderEntry(<WorkoutEntryAction />);
     expect(screen.queryByRole("button", {name: "Start workout"})).not.toBeInTheDocument();
-    await userEvent.click(await screen.findByRole("button", {name: "Start workout"}));
+    const date = await screen.findByLabelText("Workout date");
+    expect(date).toHaveValue("2026-12-02");
+    expect(date).toHaveAttribute("max", "2026-12-02");
+    fireEvent.change(date, {target: {value: "2026-12-03"}});
+    await userEvent.click(screen.getByRole("button", {name: "Start workout"}));
+    expect(body).toBeUndefined();
+    expect(date).toBeInvalid();
+    fireEvent.change(date, {target: {value: "2026-12-02"}});
+    await userEvent.click(screen.getByRole("button", {name: "Start workout"}));
     expect(await screen.findByRole("heading", {name: "Active route"})).toBeInTheDocument();
-    expect(body).toEqual({});
+    expect(body).toEqual({performed_on: "2026-12-02"});
+  });
+
+  it("keeps a backdated start and its key on reload, and gives a new date a new key", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-01T10:30:00Z"));
+    const requests: Array<{key: string | null; body: unknown}> = [];
+    server.use(http.post("/api/me/workouts", async ({request}) => {
+      requests.push({key: request.headers.get("Idempotency-Key"), body: await request.json()});
+      return requests.length < 3 ? new HttpResponse(null, {status: 500}) : HttpResponse.json(workout);
+    }));
+    const first = renderEntry(<StartWorkoutButton />);
+    fireEvent.change(screen.getByLabelText("Workout date"), {target: {value: "2026-11-28"}});
+    await userEvent.click(screen.getByRole("button", {name: "Start workout"}));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    first.unmount();
+
+    renderEntry(<StartWorkoutButton />);
+    const date = screen.getByLabelText("Workout date");
+    expect(date).toHaveValue("2026-11-28");
+    await userEvent.click(screen.getByRole("button", {name: "Start workout"}));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(requests[0]?.body).toEqual({performed_on: "2026-11-28"});
+    expect(requests[0]?.key).toBeTruthy();
+    expect(requests[1]).toEqual(requests[0]);
+
+    fireEvent.change(date, {target: {value: "2026-11-29"}});
+    await userEvent.click(screen.getByRole("button", {name: "Start workout"}));
+    expect(await screen.findByRole("heading", {name: "Active route"})).toBeInTheDocument();
+    expect(requests[2]?.body).toEqual({performed_on: "2026-11-29"});
+    expect(requests[2]?.key).toBeTruthy();
+    expect(requests[2]?.key).not.toBe(requests[0]?.key);
   });
 
   it.each([null, {...workout, program_workout: {id: "p", series_id: "series", version: 1, day_number: 1, alias: "Push", notes: null, active: true, items: []}}])(
@@ -65,6 +105,7 @@ describe("workout entry", () => {
       renderEntry(<WorkoutEntryAction />);
       expect(await screen.findByRole("link", {name: "Resume workout"})).toHaveAttribute("href", "/workouts/active");
       expect(screen.queryByRole("button", {name: "Start workout"})).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Workout date")).not.toBeInTheDocument();
     },
   );
 
@@ -97,6 +138,7 @@ describe("workout entry", () => {
       return keys.length === 1 ? new HttpResponse(null, {status: 500}) : HttpResponse.json(workout);
     }));
     renderEntry(<StartWorkoutButton program={program} />);
+    expect(screen.queryByLabelText("Workout date")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", {name: "Start workout"}));
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", {name: "Start workout"}));

@@ -44,8 +44,8 @@ export function ActiveWorkoutPage() {
         <div className="card space-y-4">
           <h1 className="text-3xl font-extrabold">No active workout</h1>
           <p className="text-moss">Start a free workout or open a program to log your sets.</p>
-          <div className="flex flex-wrap gap-2">
-            <StartWorkoutButton />
+          <div className="flex flex-wrap items-end gap-2">
+            <StartWorkoutButton checking={query.isFetching} />
             <Link className="button-secondary" to="/programs">View programs</Link>
             <Link className="button-secondary" to="/workouts">Workout history</Link>
           </div>

@@ -11,7 +11,9 @@ from app.api.web_security import (
     SESSION_COOKIE, AuthService, WebAuth, WebAuthCsrf, require_safe_public_mutation,
 )
 from app.config import Settings, get_settings
-from app.domain.exceptions import EmailNotVerifiedError, InvalidAuthTokenError, InvalidCredentialsError
+from app.domain.exceptions import (
+    EmailNotVerifiedError, InvalidAuthTokenError, InvalidCredentialsError, NotFoundError,
+)
 from app.infrastructure.security import csrf_token
 from app.application.web_auth import normalize_email
 
@@ -40,6 +42,7 @@ class ResetPasswordRequest(TokenRequest):
 class SessionResponse(_Model):
     user_id: str
     email: str
+    timezone: str
     email_verified: bool
     csrf_token: str
     telegram_linked: bool
@@ -133,11 +136,15 @@ async def get_session(
 ) -> SessionResponse:
     response.headers["Cache-Control"] = "no-store"
     async with uow_factory() as uow:
+        user = await uow.users.get_by_id(context.user_id)
+        if user is None:
+            raise NotFoundError("User not found")
         telegram = await uow.external_identities.get_by_user_provider(
             context.user_id, "telegram"
         )
     return SessionResponse(
         user_id=str(context.user_id), email=context.account.email,
+        timezone=user.timezone,
         email_verified=context.account.email_verified_at is not None,
         csrf_token=csrf_token(context.session_token, settings.csrf_secret.get_secret_value()),
         telegram_linked=telegram is not None,

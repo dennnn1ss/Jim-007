@@ -61,12 +61,17 @@ async def start_my_workout(
     key: WebIdempotencyKey,
     uow_factory: UowFactory,
 ) -> WebWorkoutResponse:
+    # Keep the original hash for planned starts and older free starts.
+    payload = request.model_dump(
+        mode="json", exclude={"performed_on"} if request.performed_on is None else None,
+    )
     result = await CreateWorkout(uow_factory).execute(
         CreateWorkoutCommand(
             user_id=context.user_id,
             idempotency_key=key,
-            request_hash=request_hash("web_start_workout", {}, request),
+            request_hash=request_hash("web_start_workout", {}, payload),
             program_workout_id=request.program_workout_id,
+            performed_on=request.performed_on,
         )
     )
     if result.replayed:

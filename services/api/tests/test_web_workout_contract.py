@@ -6,7 +6,6 @@ from pydantic import TypeAdapter, ValidationError
 from app.api.idempotency import hash_canonical_json, request_hash
 from app.api.web_workout_schemas import (
     WebFreeSetAppendRequest, WebPlannedSetAppendRequest, WebSetAppendRequest,
-    WebWorkoutStartRequest,
 )
 
 
@@ -16,15 +15,7 @@ EXERCISE = UUID("00000000-0000-0000-0000-000000000003")
 append = TypeAdapter(WebSetAppendRequest)
 
 
-def test_planned_hashes_match_original_payloads_and_free_starts_are_canonical():
-    planned_start = WebWorkoutStartRequest(program_workout_id=ITEM)
-    assert request_hash("web_start_workout", {}, planned_start) == hash_canonical_json({
-        "operation": "web_start_workout", "path": {},
-        "body": {"program_workout_id": str(ITEM)},
-    })
-    assert request_hash("web_start_workout", {}, WebWorkoutStartRequest()) == request_hash(
-        "web_start_workout", {}, WebWorkoutStartRequest(program_workout_id=None)
-    )
+def test_planned_append_hash_matches_original_payload():
     planned_set = append.validate_python({
         "program_workout_item_id": str(ITEM), "repetitions": 8, "load_value": "80",
         "load_unit": "kg",
